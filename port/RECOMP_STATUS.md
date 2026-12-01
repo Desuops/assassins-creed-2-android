@@ -1,0 +1,34 @@
+# Assassin's Creed II Android Port — Status & Evidence
+
+## Target Build
+- `AssassinsCreedIIGame.exe`: PE32 x86, 34,826,896 B, SteamStub 3.1 wrapped, OEP `0x016D7F6B`
+  - SHA-256: `a4ba454b0e2a9190a42db631574b694cc0dbdcec750106c1b0364b70a6e4d17e`
+- `binkw32.dll`: PE32 x86 DLL, 174,080 B, base `0x18000000`
+  - SHA-256: `ad55ec64a893f233ac648ac974562f53736003b17bfd14527e66b3ffc8c2cdcb`
+
+## Static Lift Summary
+- Main catalog (`port/catalog/AssassinsCreedIIGame.json.xz`): **294,302 functions** (1,158,566 blocks), **0 lift failures** across 8 shards (150k-line per-file split; max `.c` file 9.1 MB).
+- Extra catalog (`port/catalog/AssassinsCreedIIGame-extra.json.xz`): **89 functions** (88 jump-table arms of `0x015FBBE0` + `0x01830B80`), **0 lift failures**.
+- C++ EH try-block wrappers (`config/eh_wrap.txt` / `runtime/src/eh_table.inc`): **250 functions**.
+- Lifted `binkw32.dll`: **684 functions**, **72 exports**, **0 lift failures**.
+
+## Runtime Subsystems Implemented for AC2
+- **SteamStub 3.1 Loader (`runtime/src/steamstub.c`, `loader.c`)**: transparent AES-256-CBC `.text` decryption in guest RAM at load time (bit-for-bit verified across all 25,837,568 bytes; unmodified original EXE boots directly).
+- **Offline Ubisoft Orbit R2 + ServerBox (`runtime/src/ac2_orbit.c`)**: all 22 `__cdecl` `MgOrbitdll*` exports, async listener callback queue delivered in `MgOrbitdllUpdate`, local savegame storage under `<user_dir>/Saves/<prod>/<id>.sav`, and virtual named-pipe ServerBox (`H_ORBIT_PIPE`) responding to `msgId = 1` with `msgId = 2 + 4`.
+- **Wwise Audio + Bink (`ac_dsound.c`, `misc.c`, `k32_file.c`)**: `CoCreateInstance` DirectSound8 fallback, per-thread `ReadFileEx`/`WriteFileEx` APC queue drained in alertable `SleepEx` and `WaitForMultipleObjectsEx`, fixed `DSBSTATUS_LOCSOFTWARE` spin in `b_GetStatus`.
+- **D3DX9 & Win32 (`ac_d3dx9.c`, `ac2_win32.c`, `ac_win32.c`)**: `d3dx9_42.dll` registration, `WS2_32` `#14`/`#101` ordinal aliases, `wsprintfW`, GeoID, NamedPipe, WinInet, DbgHelp, User32/Shell32 shims.
+
+## Host Verification (Linux x86-64, Xvfb + Mesa lavapipe)
+- **`boot9`..`boot17`**: Unmodified `AssassinsCreedIIGame.exe` boots cleanly with **0 crashes** and **0 missing runtime imports** (remaining 2 `binkw32` warnings are bound via lifted `binkw32.dll`).
+- Verified visually via rendered screenshots (`TM_WINDOW_FILL=1`, 1280×720):
+  1. `UBI_LOGO.bik` video decodes and plays via lifted `binkw32.dll` with DirectSound audio (`mix peak 0.166`).
+  2. German historical disclaimer screen renders cleanly with animated particles.
+  3. Loads `DataPC.forge`, `DataPC_extra.forge`, `DataPC_WhiteRoom.forge`, `DataPC_TitleScreen.forge`.
+  4. Offline Orbit R2 + ServerBox (`msg 1 (38F8AADC / 38F8AAF1) -> replied msg 2+4`) stays connected with zero reconnect spam.
+  5. Renders full 1280×720 Animus 2.0 Title Screen (`ENTER DRÜCKEN`) with Wwise audio (`mix peak 0.109`) and accepts `RETURN` key input (`boot17-010.png`).
+
+## Android Build & Device Verification
+- **ARM64 Native Library & APK Built & Verified (`0.1.0`)**:
+  - `libacrecomp.so` (`arm64-v8a`, NDK 27.3.13750724, `-O1` + `RECOMP_FIXED_BASE` + `RECOMP_REG_ABI` + thinLTO, `config/cold_files.txt` = `recomp_s05_0057.c`): **184 MB** stripped (`173 MB` inside APK).
+  - `out/AssassinsCreed2-Android-0.1.0.apk`: **58 MB**, package `ch.plum.ac2recomp` (`AC2 Recomp`, `versionCode = 1`, `versionName = 0.1.0`, `minSdk = 29`, `targetSdk = 35`), v2 signature verified via `apksigner`.
+- **On-Device Verification**: Pending — no Android test device was reachable via wireless ADB at build time (no mDNS/Avahi ADB service advertised). Ready to install (`tools/device.sh install`), import AC2 game data (`~5.8 GB`), and test full Main Menu → Story → Gameplay on hardware as soon as a device is online.
