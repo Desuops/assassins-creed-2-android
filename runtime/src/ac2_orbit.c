@@ -105,6 +105,7 @@ typedef struct {
 static orbit_reader g_readers[MAX_RW];
 static orbit_writer g_writers[MAX_RW];
 static orbit_info   g_infos[MAX_INFO];
+static uint32_t     g_list_arr;
 
 /* Handle encoding: 0x6F010000 + i (reader), 0x6F020000 + i (writer), 0x6F030000 + i (info), 0x6F040001 (ServerBox pipe) */
 #define H_SESSION    0x6F000001u
@@ -329,7 +330,6 @@ static void shim_MgOrbitdllGetSavegameList(void) {
         }
         closedir(d);
     }
-    static uint32_t g_list_arr;
     if (!g_list_arr) g_list_arr = tm_galloc(MAX_INFO * 4);
     for (uint32_t i = 0; i < count; i++) wr32(g_list_arr + 4 * i, handles[i]);
     TM_INFO("orbit: GetSavegameList(req=%u, prod=%u) -> %u saves", req, prod, count);
@@ -481,21 +481,29 @@ static void shim_MgOrbitdllSaveGameWriterClose(void) {
     }
     RET(1, 0);
 }
+static orbit_info *info_from_arg(uint32_t h) {
+    /* AC2's GetSavegameList listener (sub_0050DF10) builds SavegameInfo wrappers
+     * holding &listPtr[i] (pointer into g_list_arr), not the dereferenced value. */
+    if (g_list_arr && h >= g_list_arr && h < g_list_arr + MAX_INFO * 4u && ((h - g_list_arr) & 3u) == 0)
+        h = rd32(h);
+    uint32_t idx = h - H_INFO;
+    return (idx < MAX_INFO && g_infos[idx].used) ? &g_infos[idx] : NULL;
+}
 static void shim_MgOrbitdllSaveGameInfoGetName(void) {
-    uint32_t idx = ARG(0) - H_INFO;
-    RET(idx < MAX_INFO && g_infos[idx].used ? g_infos[idx].name_guest : 0, 0);
+    orbit_info *inf = info_from_arg(ARG(0));
+    RET(inf ? inf->name_guest : 0, 0);
 }
 static void shim_MgOrbitdllSaveGameInfoGetProductId(void) {
-    uint32_t idx = ARG(0) - H_INFO;
-    RET(idx < MAX_INFO && g_infos[idx].used ? g_infos[idx].prod : 0xFFFFFFFFu, 0);
+    orbit_info *inf = info_from_arg(ARG(0));
+    RET(inf ? inf->prod : 0xFFFFFFFFu, 0);
 }
 static void shim_MgOrbitdllSaveGameInfoGetSavegameId(void) {
-    uint32_t idx = ARG(0) - H_INFO;
-    RET(idx < MAX_INFO && g_infos[idx].used ? g_infos[idx].id : 0xFFFFFFFFu, 0);
+    orbit_info *inf = info_from_arg(ARG(0));
+    RET(inf ? inf->id : 0xFFFFFFFFu, 0);
 }
 static void shim_MgOrbitdllSaveGameInfoGetSize(void) {
-    uint32_t idx = ARG(0) - H_INFO;
-    RET(idx < MAX_INFO && g_infos[idx].used ? g_infos[idx].size : 0, 0);
+    orbit_info *inf = info_from_arg(ARG(0));
+    RET(inf ? inf->size : 0, 0);
 }
 
 static const tm_shim_def orbit_shims[] = {
