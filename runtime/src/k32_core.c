@@ -36,7 +36,7 @@ int tm_tls_set(uint32_t i, uint32_t v);
 
 /* ------------------------------------------------------------ process/module */
 static uint32_t g_cmdline_a, g_cmdline_w;
-static const char *g_cmdline = "\"C:\\AssassinsCreed\\AssassinsCreed_Dx9.exe\"";
+static const char *g_cmdline = "\"C:\\AssassinsCreed\\AssassinsCreedIIGame.exe\"";
 const char *g_win_game_dir = "C:\\AssassinsCreed";
 
 static void ensure_cmdline(void) {
@@ -55,7 +55,7 @@ static uint32_t hmodule_for(const char *name) {
     if (!name) return g_image.image_base;
     const char *base = name;
     for (const char *p = name; *p; p++) if (*p == '\\' || *p == '/') base = p + 1;
-    if (!strcasecmp(base, "AssassinsCreed_Dx9.exe") || !strcasecmp(base, "AssassinsCreed_Dx9")) return g_image.image_base;
+    if (!strcasecmp(base, "AssassinsCreedIIGame.exe") || !strcasecmp(base, "AssassinsCreedIIGame")) return g_image.image_base;
     return tm_module_handle(base);
 }
 
@@ -84,7 +84,7 @@ static void shim_GetModuleHandleExW(void) {
     RET(h != 0, 3);
 }
 
-static const char *exe_win_path(void) { return "C:\\AssassinsCreed\\AssassinsCreed_Dx9.exe"; }
+static const char *exe_win_path(void) { return "C:\\AssassinsCreed\\AssassinsCreedIIGame.exe"; }
 
 static void shim_GetModuleFileNameA(void) {
     uint32_t h = ARG(0), buf = ARG(1), n = ARG(2);

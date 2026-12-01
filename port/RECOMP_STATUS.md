@@ -16,7 +16,7 @@
 - **SteamStub 3.1 Loader (`runtime/src/steamstub.c`, `loader.c`)**: transparent AES-256-CBC `.text` decryption in guest RAM at load time (bit-for-bit verified across all 25,837,568 bytes; unmodified original EXE boots directly).
 - **Offline Ubisoft Orbit R2 + ServerBox (`runtime/src/ac2_orbit.c`)**: all 22 `__cdecl` `MgOrbitdll*` exports, async listener callback queue delivered in `MgOrbitdllUpdate`, local savegame storage under `<user_dir>/Saves/<prod>/<id>.sav`, and virtual named-pipe ServerBox (`H_ORBIT_PIPE`) responding to `msgId = 1` with `msgId = 2 + 4`.
 - **Wwise Audio + Bink (`ac_dsound.c`, `misc.c`, `k32_file.c`)**: `CoCreateInstance` DirectSound8 fallback, per-thread `ReadFileEx`/`WriteFileEx` APC queue drained in alertable `SleepEx` and `WaitForMultipleObjectsEx`, fixed `DSBSTATUS_LOCSOFTWARE` spin in `b_GetStatus`.
-- **D3DX9 & Win32 (`ac_d3dx9.c`, `ac2_win32.c`, `ac_win32.c`)**: `d3dx9_42.dll` registration, `WS2_32` `#14`/`#101` ordinal aliases, `wsprintfW`, GeoID, NamedPipe, WinInet, DbgHelp, User32/Shell32 shims.
+- **D3DX9 & Win32 (`ac_d3dx9.c`, `ac2_win32.c`, `ac_win32.c`, `k32_core.c`)**: `d3dx9_42.dll` registration, `WS2_32` `#14`/`#101` ordinal aliases, `wsprintfW`, GeoID, NamedPipe, WinInet, DbgHelp, User32/Shell32 shims, and `GetModuleFileName` / `GetModuleHandle` reporting `AssassinsCreedIIGame.exe`.
 
 ## Host Verification (Linux x86-64, Xvfb + Mesa lavapipe)
 - **`boot9`..`boot17`**: Unmodified `AssassinsCreedIIGame.exe` boots cleanly with **0 crashes** and **0 missing runtime imports** (remaining 2 `binkw32` warnings are bound via lifted `binkw32.dll`).
@@ -27,8 +27,13 @@
   4. Offline Orbit R2 + ServerBox (`msg 1 (38F8AADC / 38F8AAF1) -> replied msg 2+4`) stays connected with zero reconnect spam.
   5. Renders full 1280×720 Animus 2.0 Title Screen (`ENTER DRÜCKEN`) with Wwise audio (`mix peak 0.109`) and accepts `RETURN` key input (`boot17-010.png`).
 
-## Android Build & Device Verification
-- **ARM64 Native Library & APK Built & Verified (`0.1.0`)**:
+## Android Build & Device Verification (AYN Odin 3)
+- **ARM64 Native Library & APK (`0.1.0`)**:
   - `libacrecomp.so` (`arm64-v8a`, NDK 27.3.13750724, `-O1` + `RECOMP_FIXED_BASE` + `RECOMP_REG_ABI` + thinLTO, `config/cold_files.txt` = `recomp_s05_0057.c`): **184 MB** stripped (`173 MB` inside APK).
   - `out/AssassinsCreed2-Android-0.1.0.apk`: **58 MB**, package `ch.plum.ac2recomp` (`AC2 Recomp`, `versionCode = 1`, `versionName = 0.1.0`, `minSdk = 29`, `targetSdk = 35`), v2 signature verified via `apksigner`.
-- **On-Device Verification**: Pending — no Android test device was reachable via wireless ADB at build time (no mDNS/Avahi ADB service advertised). Ready to install (`tools/device.sh install`), import AC2 game data (`~5.8 GB`), and test full Main Menu → Story → Gameplay on hardware as soon as a device is online.
+- **Verified on Hardware — AYN Odin 3 (Snapdragon 8 Elite / Adreno 830, Android 15)**:
+  - **Title Screen & Main Menu**: Renders full-resolution `ASSASSIN'S CREED II` Animus 2.0 title screen, `STORY-MODUS / EXTRAS / OPTIONEN / ZURÜCK ZU WINDOWS`, save slot list (`SITZUNG 1–3`), and profile creation (`Desmond`) with Xbox controller glyphs at **locked 30.0 fps** (`Present 0.1 ms/frame`).
+  - **Bink Intro Cutscene**: `Previously_On.bik` (80 MB) + `Previously_On_End_Loop.bik` decode and play cleanly at **30.0 fps** with DirectSound audio (`mix peak 0.489`).
+  - **Local Savegames & ServerBox**: Saves locally via Orbit R2 shim to `Saves/4/1.sav` (36,414 bytes) + `1.name` (254 bytes); ServerBox handshakes `38F8AADC/38F8AAF1` (TitleScreen) and `A534890D/A5348922` (Abstergo) succeed offline.
+  - **Real-Time 3D Gameplay (Abstergo)**: Loads `DataPC_Abstergo.forge`, renders Subject 16's glowing Eagle Vision wall and playable 3rd-person Desmond with Lucy at the Animus console at **locked 30.0 fps** (`game+D3D 33.2 ms`, `Present 0.1 ms`, Wwise audio `mix peak 0.336`), 0 crashes.
+  - **Not yet tested on device**: Firenze/Venezia open-world crowds, combat, 60 fps mode, and full campaign completion.

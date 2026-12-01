@@ -188,7 +188,7 @@ uint32_t tm_find_resource_entry(uint32_t type, uint32_t name);
 static int is_game_exe(uint32_t wpath) {
     char p[1024]; tm_w2u(wpath, p, sizeof p);
     const char *b = p; for (const char *q = p; *q; q++) if (*q == '\\' || *q == '/') b = q + 1;
-    return !strcasecmp(b, "AssassinsCreed_Dx9.exe");
+    return !strcasecmp(b, "AssassinsCreedIIGame.exe");
 }
 static void shim_GetFileVersionInfoSizeW(void) {
     uint32_t e = is_game_exe(ARG(0)) ? tm_find_resource_entry(16, 1) : 0;
