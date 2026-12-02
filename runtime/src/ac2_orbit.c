@@ -186,6 +186,113 @@ int ac2_orbit_pipe_read(uint32_t h, uint32_t buf, uint32_t n, uint32_t got, uint
     return 0;
 }
 
+/* Helper: call AC2's Object::GetID() (__thiscall 0x014D45E0) on the current guest thread. */
+static uint32_t orbit_guest_get_id(uint32_t obj) {
+    if (!obj) return 0;
+    uint32_t saved_ecx = g_ecx, saved_eax = g_eax;
+    g_ecx = obj;
+    tm_call_guest(0x014D45E0u, 0);
+    uint32_t id = g_eax;
+    g_ecx = saved_ecx;
+    g_eax = saved_eax;
+    return id;
+}
+
+/* Helper: inspect an AC2 Handle<T> (ptr @ +0, flags @ +8, handle_id @ +0xC). */
+static void orbit_handle_ids(uint32_t h, uint32_t *out_hid, uint32_t *out_gid) {
+    uint32_t hid = 0, gid = 0;
+    if (h >= 0x10000u && h != 0x0223DCECu) {
+        hid = rd32(h + 0x0Cu);
+        uint32_t obj = rd32(h) & (uint32_t)((int32_t)rd32(h + 8u) >> 31);
+        if (obj >= 0x10000u) gid = orbit_guest_get_id(obj);
+    }
+    if (out_hid) *out_hid = hid;
+    if (out_gid) *out_gid = gid;
+}
+
+static int orbit_id_match(uint32_t hid, uint32_t gid, uint32_t target) {
+    return target != 0 && (hid == target || gid == target);
+}
+
+/* Resolve ServerBox msg 1 (id1 = scene/coordinator ID, id2 = output pin ID) to the
+ * active MissionStep(s) subscribed to ServerBoxManager (0x022133A4 + 0x10).
+ * Concrete MissionStepGameplay subclasses:
+ *   0x01CD08B8 = MissionStepScene              (+0x11C scene, +0x120/+0x124/+0x128 outputs)
+ *   0x01CD0E00 = MissionStepCoordinator        (+0x11C coord, +0x120/+0x124 outputs, +0x12C/+0x130 aux scene/out)
+ *   0x01DDC7A8 = MissionStepWhiteRoomActivator (inherits MissionStepCoordinator)
+ * Writes matching step IDs to out_steps and state values (3=Complete, 4=Fail) to out_vals. */
+static int orbit_resolve_mission_steps(uint32_t id1, uint32_t id2, int def_val,
+                                       uint32_t *out_steps, int *out_vals, int cap) {
+    uint32_t sbm = rd32(0x022133A4u);
+    if (!sbm || sbm < 0x10000u) return 0;
+    uint32_t src = sbm + 0x10u;
+    uint8_t in_disp = rd8(src + 0x10u);
+    uint8_t use_cow = rd8(src + 0x11u);
+    uint32_t arr = src + (use_cow ? 0x14u : 0x08u);
+    uint32_t data = rd32(arr);
+    uint32_t count = (rd32(arr + 4u) >> 16) & 0x3FFFu;
+    int found = 0;
+    TM_INFO("orbit:   sbm=%08X disp=%u cow=%u subscribers=%u (for %08X / %08X)",
+            sbm, in_disp, use_cow, count, id1, id2);
+    if (!data || count == 0 || count > 512) return 0;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t h = rd32(data + i * 4u);
+        if (!h || h < 0x10000u) continue;
+        uint32_t mask = (uint32_t)((int32_t)rd32(h + 8u) >> 31);
+        uint32_t sink = rd32(h) & mask;
+        if (!sink || sink < 0x10000u) continue;
+        uint32_t step = sink - 0xE8u;
+        uint32_t vt = rd32(step);
+        uint32_t sid = orbit_guest_get_id(step);
+        int is_scene = (vt == 0x01CD08B8u);
+        int is_coord = (vt == 0x01CD0E00u || vt == 0x01DDC7A8u);
+        if (!is_scene && !is_coord) {
+            TM_INFO("orbit:   sub[%u] UNKNOWN vt=%08X step=%08X id=%08X", i, vt, step, sid);
+            continue;
+        }
+        uint32_t chid = 0, cgid = 0, p1h = 0, p1g = 0, p2h = 0, p2g = 0, p3h = 0, p3g = 0;
+        uint32_t axh = 0, axg = 0, axoh = 0, axog = 0;
+        orbit_handle_ids(rd32(step + 0x11Cu), &chid, &cgid);
+        orbit_handle_ids(rd32(step + 0x120u), &p1h, &p1g);
+        orbit_handle_ids(rd32(step + 0x124u), &p2h, &p2g);
+        if (is_scene) {
+            orbit_handle_ids(rd32(step + 0x128u), &p3h, &p3g);
+        } else {
+            orbit_handle_ids(rd32(step + 0x12Cu), &axh, &axg);
+            orbit_handle_ids(rd32(step + 0x130u), &axoh, &axog);
+        }
+        TM_INFO("orbit:   step[%u] vt=%08X id=%08X child=%08X/%08X p1=%08X p2=%08X p3=%08X aux=%08X/%08X",
+                i, vt, sid, chid, cgid, p1h ? p1h : p1g, p2h ? p2h : p2g,
+                p3h ? p3h : p3g, axh ? axh : axg, axoh ? axoh : axog);
+        if (!sid) continue;
+        int child_match = orbit_id_match(chid, cgid, id1) ||
+                          (is_coord && orbit_id_match(axh, axg, id1));
+        if (!child_match && sid != id2) continue;
+        int val = 0;
+        int has_p1 = (p1h != 0 || p1g != 0);
+        if (orbit_id_match(p1h, p1g, id2)) {
+            val = 3; /* Complete */
+        } else if (orbit_id_match(p2h, p2g, id2)) {
+            val = 4; /* Fail */
+        } else if ((is_scene && orbit_id_match(p3h, p3g, id2)) ||
+                   (is_coord && orbit_id_match(axoh, axog, id2))) {
+            continue; /* Local checkpoint/start pin handled in-engine */
+        } else if (!has_p1) {
+            val = def_val; /* CompletedOutput stripped in PC data; default Complete */
+        } else {
+            continue; /* Unrelated output pin on this scene/coordinator */
+        }
+        int dup = 0;
+        for (int j = 0; j < found; j++) if (out_steps[j] == sid) dup = 1;
+        if (!dup && found < cap) {
+            out_steps[found] = sid;
+            out_vals[found] = val;
+            found++;
+        }
+    }
+    return found;
+}
+
 int ac2_orbit_pipe_write(uint32_t h, uint32_t buf, uint32_t n, uint32_t put, uint32_t ov) {
     if (h != H_ORBIT_PIPE) return -1;
     if (buf && n > 0) {
@@ -197,20 +304,42 @@ int ac2_orbit_pipe_write(uint32_t h, uint32_t buf, uint32_t n, uint32_t put, uin
             uint32_t flen = (uint32_t)plen + 5u;
             if (off + flen > n) break;
             if (mid == 1 && plen >= 16) {
-                /* Msg 1: value/mission check (id1:8, id2:8) -> reply Msg 2 (id1, id2, val=1) + Msg 4 (ack) */
-                uint8_t rep[44];
-                /* Msg 2: len=18 (0x0012), flags=0, mid=0x0002, id1(8), id2(8), val=0x0001 */
-                rep[0] = 0x00; rep[1] = 0x12; rep[2] = 0x00; rep[3] = 0x00; rep[4] = 0x02;
-                memcpy(rep + 5, p + off + 5, 16);
-                rep[21] = 0x00; rep[22] = 0x01;
+                /* Msg 1: ServerBox mission-step gate (id1:8 = scene/coordinator, id2:8 = output).
+                 * Resolve active MissionStep subscribers on ServerBoxManager (+0x10) so Msg 2
+                 * carries the actual MissionStep::GetID() with val = 3 (complete), then Msg 4 ack. */
+                static int sb_val = -1;
+                if (sb_val < 0) { const char *e = getenv("AC_ORBIT_VAL"); sb_val = (e && *e) ? atoi(e) : 3; }
+                uint32_t id1 = ((uint32_t)p[off+9] << 24) | ((uint32_t)p[off+10] << 16) |
+                               ((uint32_t)p[off+11] << 8) | (uint32_t)p[off+12];
+                uint32_t id2 = ((uint32_t)p[off+17] << 24) | ((uint32_t)p[off+18] << 16) |
+                               ((uint32_t)p[off+19] << 8) | (uint32_t)p[off+20];
+                uint32_t steps[16];
+                int vals[16];
+                int nsteps = orbit_resolve_mission_steps(id1, id2, sb_val, steps, vals, 16);
+                if (nsteps == 0) { steps[0] = id2; vals[0] = sb_val; nsteps = 1; }
+                uint8_t rep[16 * 23 + 21];
+                uint32_t rlen = 0;
+                for (int k = 0; k < nsteps; k++) {
+                    /* Msg 2: len=18 (0x0012), flags=0, mid=0x0002, id1(8), step_id(8), val(u16 BE) */
+                    uint8_t *m2 = rep + rlen;
+                    m2[0] = 0x00; m2[1] = 0x12; m2[2] = 0x00; m2[3] = 0x00; m2[4] = 0x02;
+                    memcpy(m2 + 5, p + off + 5, 8);
+                    memset(m2 + 13, 0, 4);
+                    m2[17] = (uint8_t)(steps[k] >> 24); m2[18] = (uint8_t)(steps[k] >> 16);
+                    m2[19] = (uint8_t)(steps[k] >> 8);  m2[20] = (uint8_t)(steps[k]);
+                    m2[21] = (uint8_t)((vals[k] >> 8) & 0xFF);
+                    m2[22] = (uint8_t)(vals[k] & 0xFF);
+                    rlen += 23;
+                    TM_INFO("orbit: ServerBox msg 1 (%08X / %08X) -> msg 2(step=%08X, val=%d)",
+                            id1, id2, steps[k], vals[k]);
+                }
                 /* Msg 4: len=16 (0x0010), flags=0, mid=0x0004, id1(8), id2(8) */
-                rep[23] = 0x00; rep[24] = 0x10; rep[25] = 0x00; rep[26] = 0x00; rep[27] = 0x04;
-                memcpy(rep + 28, p + off + 5, 16);
-                TM_INFO("orbit: ServerBox msg 1 (%02X%02X%02X%02X / %02X%02X%02X%02X) -> replied msg 2+4",
-                        p[off+9], p[off+10], p[off+11], p[off+12],
-                        p[off+17], p[off+18], p[off+19], p[off+20]);
+                uint8_t *m4 = rep + rlen;
+                m4[0] = 0x00; m4[1] = 0x10; m4[2] = 0x00; m4[3] = 0x00; m4[4] = 0x04;
+                memcpy(m4 + 5, p + off + 5, 16);
+                rlen += 21;
                 pthread_mutex_lock(&g_pipe_mu);
-                pipe_enqueue_locked(rep, sizeof rep);
+                pipe_enqueue_locked(rep, rlen);
                 pthread_mutex_unlock(&g_pipe_mu);
             } else {
                 TM_INFO("orbit: ServerBox msg %04X (len=%u)", mid, plen);
