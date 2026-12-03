@@ -87,3 +87,5 @@
 015FBEFB switch arm of 015FBBE0
 015FBF04 switch arm of 015FBBE0
 01830B80 ICALL from 017EE930
+01034500 run-time target
+00C14210 run-time target

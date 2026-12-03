@@ -8,7 +8,7 @@
 
 ## Static Lift Summary
 - Main catalog (`port/catalog/AssassinsCreedIIGame.json.xz`): **294,302 functions** (1,158,566 blocks), **0 lift failures** across 8 shards (150k-line per-file split; max `.c` file 9.1 MB).
-- Extra catalog (`port/catalog/AssassinsCreedIIGame-extra.json.xz`): **89 functions** (88 jump-table arms of `0x015FBBE0` + `0x01830B80`), **0 lift failures**.
+- Extra catalog (`port/catalog/AssassinsCreedIIGame-extra.json.xz`): **91 functions** (88 jump-table arms of `0x015FBBE0`, `0x01830B80`, plus relocation-referenced `.text` targets `0x01034500` and `0x00C14210`), **0 lift failures**.
 - C++ EH try-block wrappers (`config/eh_wrap.txt` / `runtime/src/eh_table.inc`): **250 functions**.
 - Lifted `binkw32.dll`: **684 functions**, **72 exports**, **0 lift failures**.
 
@@ -28,11 +28,11 @@
   5. Renders full 1280×720 Animus 2.0 Title Screen (`ENTER DRÜCKEN`) with Wwise audio (`mix peak 0.109`) and accepts `RETURN` key input (`boot17-010.png`).
 
 ## Android Build & Device Verification (AYN Odin 3)
-- **ARM64 Native Library & APK (`0.1.0`)**:
-  - `libacrecomp.so` (`arm64-v8a`, NDK 27.3.13750724, `-O1` + `RECOMP_FIXED_BASE` + `RECOMP_REG_ABI` + thinLTO, `config/cold_files.txt` = `recomp_s05_0057.c`): **184 MB** stripped (`173 MB` inside APK).
-  - `out/AssassinsCreed2-Android-0.1.0.apk`: **58 MB**, package `ch.plum.ac2recomp` (`AC2 Recomp`, `versionCode = 1`, `versionName = 0.1.0`, `minSdk = 29`, `targetSdk = 35`), v2 signature verified via `apksigner`.
+- **ARM64 Native Library & APK (`0.1.1`)**:
+  - `libacrecomp.so` (`arm64-v8a`, NDK 27.3.13750724, `-O1` + `RECOMP_FIXED_BASE` + `RECOMP_REG_ABI` + thinLTO, `config/cold_files.txt` = `recomp_s05_0057.c`): **184 MB** stripped.
+  - `out/AssassinsCreed2-Android-0.1.1.apk`: **60 MB**, package `ch.plum.ac2recomp` (`AC2 Recomp`, `versionCode = 2`, `versionName = 0.1.1`, `minSdk = 29`, `targetSdk = 35`).
 - **Verified on Hardware — AYN Odin 3 (Snapdragon 8 Elite / Adreno 830, Android 15)**:
-  - **Title Screen & Main Menu**: Renders full-resolution `ASSASSIN'S CREED II` Animus 2.0 title screen, `STORY-MODUS / EXTRAS / OPTIONEN / ZURÜCK ZU WINDOWS`, save slot list (`SITZUNG 1–3`), and profile creation (`Desmond`) with Xbox controller glyphs at **locked 30.0 fps** (`Present 0.1 ms/frame`).
+  - **Title Screen, Main Menu & Story Mode (0.1.1)**: Renders full-resolution `ASSASSIN'S CREED II` Animus 2.0 title screen, Main Menu with full crimson selection highlight (`STORY-MODUS / EXTRAS / OPTIONEN / ZURÜCK ZU WINDOWS`), Story Mode save list (`Desmond / SITZUNG`) with full 16:9 Abstergo preview thumbnail, dark header banners, and horizontal date/time bar at **locked 60.0 fps** (fixed via `pcrecomp` patch `0028`: x87 `fcom`/`fucom`/`ftst` no longer clobber CPU `EFLAGS`, fixing Flash `_width` vs `_height` dispatch in `sub_017F6460`).
   - **Bink Intro Cutscene**: `Previously_On.bik` (80 MB) + `Previously_On_End_Loop.bik` decode and play cleanly at **30.0 fps** with DirectSound audio (`mix peak 0.489`).
   - **Local Savegames & ServerBox**: Saves locally via Orbit R2 shim to `Saves/4/1.sav` (36,414 bytes) + `1.name` (254 bytes); ServerBox handshakes `38F8AADC/38F8AAF1` (TitleScreen) and `A534890D/A5348922` (Abstergo) succeed offline.
   - **Real-Time 3D Gameplay (Abstergo & Animus Transition → Birth of Ezio)**:
