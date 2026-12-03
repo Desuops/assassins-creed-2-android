@@ -16,6 +16,23 @@ Verbindung zu Ubisoft oder Valve.
 
 *English version: [README.md](README.md)*
 
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/abstergo-lab.jpg" alt="Desmond und Lucy im Abstergo-Labor auf dem AYN Odin 3"><br><sub>Abstergo-Labor auf dem AYN Odin 3 (Echtzeit-3D-Gameplay)</sub></td>
+    <td width="50%"><img src="docs/images/animus-console.jpg" alt="Desmond und Lucy an der Animus-Konsole"><br><sub>An der Animus-Konsole mit Lucy</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/subject16-wall.jpg" alt="Subjekt-16-Wand mit Adlerauge in Abstergo"><br><sub>Leuchtende Subjekt-16-Wand (Adlerauge)</sub></td>
+    <td width="50%"><img src="docs/images/title-screen.jpg" alt="Assassin's Creed II Animus-2.0-Titelbildschirm"><br><sub>Animus-2.0-Titelbildschirm</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/main-menu.jpg" alt="Hauptmenü mit DNA-Helix und Controller-Symbolen"><br><sub>Hauptmenü mit DNA-Helix und Controller-Symbolen</sub></td>
+    <td width="50%"><img src="docs/images/intro-bink.jpg" alt="Intro-Rückblick über statisch rekompilierte binkw32.dll"><br><sub>Intro-Video über statisch rekompilierte binkw32.dll</sub></td>
+  </tr>
+</table>
+
 ## Status
 
 Frühe Bring-up-Phase (v0.1.0). Aktuelle Host- und Geräte-Nachweise stehen in
