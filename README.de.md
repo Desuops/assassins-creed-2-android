@@ -1,18 +1,23 @@
-# Assassin's Creed II (PC) – Android-Port (Selbstbau)
+# Assassin's Creed II (PC) – Android-Port
 
 Die PC-Version von **Assassin's Creed II** als native Android-App (arm64), offline spielbar mit
-lokalen Spielständen. Der Port ist eine **statische Rekompilierung**: der x86-Code von
-`AssassinsCreedIIGame.exe` (und dem mitgelieferten `binkw32.dll`-Videodecoder) wird im Voraus nach C
-übersetzt und mit dem Android-NDK nativ für ARM64 kompiliert. Eine eigene Win32-Laufzeitumgebung
-ersetzt kernel32/user32/Winsock/DirectInput/XInput/DirectSound/Orbit R2, Direct3D 9 läuft über DXVK
-auf Vulkan und Audio über AAudio. Kein Emulator, kein Wine, kein Box64.
+lokalen Spielständen. Zwei Editionen werden aus derselben Codebasis unterstützt:
 
-**Hier gibt es keine fertige APK und nichts aus dem Spiel.** Du baust die APK selbst aus **deiner
-eigenen** PC-Kopie. Dieses Repository enthält ausschließlich eigenen Code, Werkzeuge, Lifter-Patches
-und reine Adress-Kataloge (keinen Spielcode). Die App importiert auf dem Gerät die Spieldaten
-(`DataPC*.forge`, `SoundData/`, `Resources/`, `Videos/`, `DefaultBindings.map`, `localization.lang`)
-aus deiner Kopie. *Assassin's Creed* ist eine Marke von Ubisoft; dieses Projekt steht in keiner
-Verbindung zu Ubisoft oder Valve.
+- **Lazy-JIT-Edition (Empfohlen — Direkt-APK, kein PC-Build nötig):** Lade die Clean-Room-APK
+  (~4 MB, **null** urheberrechtlich geschützter Spielcode oder Assets) aus den [Releases](https://github.com/zwaetschge/assassins-creed-2-android/releases)
+  oder baue sie mit `./build.sh --lazy`. Importiere deinen legal erworbenen **PC-Steam-Ordner von
+  Assassin's Creed II** (oder ein ZIP) im Launcher; SteamStub 3.1 wird transparent im Speicher
+  entschlüsselt und ein On-Device-JIT (Rust `iced-x86` + Cranelift ARM64) kompiliert ausgeführte
+  x86-Funktionen aus `AssassinsCreedIIGame.exe` und `binkw32.dll` in einen persistenten,
+  ASLR-sicheren Cache (`acjit-v1`).
+- **Experten-AOT-Edition (Selbstbau):** Die statische Ahead-of-Time-Rekompilierung (`./build.sh
+  "/pfad/zu/Assassin's Creed 2"`) übersetzt alle 294.302+ x86-Funktionen vorab nach C und
+  kompiliert sie mit Clang `-O1`/`-O2` + Register-ABI + ThinLTO für maximale Performance.
+
+In beiden Modi ersetzt eine eigene Win32-Laufzeitumgebung kernel32/user32/Winsock/DirectInput/
+XInput/DirectSound/Orbit R2, Direct3D 9 läuft über DXVK-Native auf Vulkan und Audio über AAudio.
+Kein Emulator, kein Wine, kein Box64. *Assassin's Creed* ist eine Marke von Ubisoft; dieses Projekt
+steht in keiner Verbindung zu Ubisoft oder Valve.
 
 *English version: [README.md](README.md)*
 
@@ -35,8 +40,14 @@ Verbindung zu Ubisoft oder Valve.
 
 ## Status
 
-Frühe Bring-up-Phase (v0.1.0). Aktuelle Host- und Geräte-Nachweise stehen in
+v0.1.1 (AOT & Lazy JIT). Aktuelle Host- und Geräte-Nachweise stehen in
 [`port/RECOMP_STATUS.md`](port/RECOMP_STATUS.md).
+
+## Schnellstart (Lazy-JIT-APK — ohne PC-Build)
+
+1. `AssassinsCreed2-Android-*-lazy.apk` aus den [Releases](https://github.com/zwaetschge/assassins-creed-2-android/releases) auf deinem ARM64-Android-Gerät installieren (Android 10+, Vulkan 1.1+).
+2. **AC II Recomp → Spieldaten importieren** öffnen und deinen legal erworbenen **PC-Steam-Ordner von Assassin's Creed II** (oder ein ZIP, ~5,8 GB) auswählen.
+3. **SPIELEN** tippen (Start #1 kompiliert benötigte Funktionen direkt auf dem Gerät in den persistenten JIT-Cache; ab Start #2 direkt aus dem Cache).
 
 ## Voraussetzungen
 
@@ -44,17 +55,19 @@ Frühe Bring-up-Phase (v0.1.0). Aktuelle Host- und Geräte-Nachweise stehen in
   (`port/ref-hashes.sha256`):
   - `AssassinsCreedIIGame.exe`: `a4ba454b0e2a9190a42db631574b694cc0dbdcec750106c1b0364b70a6e4d17e`
   - `binkw32.dll`: `ad55ec64a893f233ac648ac974562f53736003b17bfd14527e66b3ffc8c2cdcb`
-- Zum Bauen: ein Rechner mit **Docker**, **≥ 32 GB RAM**, **~40 GB freiem Speicher** und Internetzugang.
+- Zum Selbstbau: ein Rechner mit **Docker**; `--lazy` benötigt **~4 GB RAM / ~8 GB Speicher**,
+  Experten-AOT benötigt **≥ 32 GB RAM / ~40 GB Speicher**.
 - Zum Spielen: ein Android-Gerät mit 64-Bit-ARM, **Vulkan 1.1+**, Android 10+ und **~7 GB freiem Speicher**.
 
 ## Bauen
 
 ```sh
-./build.sh "/pfad/zu/Assassin's Creed 2"       # PC-Spielordner
+./build.sh --lazy                               # Clean-Room Lazy-JIT-APK (ohne Spieldaten)
+./build.sh "/pfad/zu/Assassin's Creed 2"        # Experten-AOT-APK aus PC-Spielordner
 #  oder: ./build.sh "/pfad/zu/AssassinsCreed2.zip"
 ```
 
-Ergebnis: `out/AssassinsCreed2-Android-<version>.apk`.
+Ergebnis: `out/AssassinsCreed2-Android-<version>-lazy.apk` oder `out/AssassinsCreed2-Android-<version>.apk`.
 
 ## Lizenz
 

@@ -39,3 +39,14 @@
     - Loads `DataPC_Abstergo.forge`, renders Subject 16's glowing Eagle Vision wall and playable 3rd-person Desmond with Lucy at the Animus console at **locked 60.0 fps** (`game+D3D 16.6 ms`, Wwise audio `mix peak 0.336`), 0 crashes.
     - Entering the Animus resolves ServerBox `MissionStep` subscribers (`P01_M01_S02_Door_Scene` `89D2D30F`, `P01_M01_S02_Animus_Scene` `70D4E55F`, and `MissionStepWhiteRoomActivator` `D97D1560` / `vtable 0x01DDC7A8`), transitions cleanly past the White Room into the Subject 16/17 DNA synchronization sequence (`SUBJEKT 16 VERTRAULICH` / `SUBJEKT 17 DESMOND MILES`) and full 3D rendering of Baby Ezio's Birth (`P01_M01_S03_Birth_Scene`) at **locked 60.0 fps** (`game+D3D 3.5–4.1 ms`, `Present 12.6–13.1 ms`), 0 hangs, 0 crashes.
   - **Not yet tested on device**: Firenze/Venezia open-world crowds, combat, and full campaign completion.
+
+## Clean-Room Lazy JIT Edition (`0.1.1-lazy`)
+- **Clean-Room ARM64 APK (`out/AssassinsCreed2-Android-0.1.1-lazy.apk`)**:
+  - Size: **4.0 MB** (`libacrecomp.so` 16 MB stripped, **0** lifted `sub_00*` symbols via `llvm-nm`, 16 KiB ELF `LOAD` alignment `0x4000`, `apksigner verify` v2 PASS).
+  - Clean-tree audit: `python3 tools/audit_clean_tree.py` **PASS** (0 game files/binaries/private refs).
+  - SHA-256: `31842f8994d3b1e85caf90acac5f268b0cb26cf1bae346082bd24ba715fbb1b7`.
+- **Host End-to-End Verification (Linux x86-64 Lazy JIT, unmodified Steam `AssassinsCreedIIGame.exe` + `binkw32.dll`)**:
+  - **Boot #1 (Cold JIT)**: Unpacks SteamStub 3.1 `.text` transparently in guest RAM (`0x00401000..0x01CA5000`, `.bind` excluded), lazily compiles **25,436** functions (`46.9 MB` persistent `acjit-v1` cache) through CRT, DirectInput8, DirectSound, Orbit R2 + ServerBox (`38F8AADC/38F8AAF1`), DXVK D3D9, `UBI_LOGO.bik`, `Warning_Disclaimer.bik`, and Animus 2.0 Title Screen (`ENTER DRÜCKEN`) with **0** crashes/errors.
+  - **Boot #2 (Warm Cache)**: Loads all **25,436** cached functions cleanly, plays `UBI_LOGO.bik` + `Warning_Disclaimer.bik` at **55.9–57.3 fps** with audio (`mix peak 0.166`), and reaches the Animus 2.0 Title Screen (`mix peak 0.079`, **25,465** unique cached functions total: `25,300` EXE + `165` `binkw32.dll`).
+- **AArch64 Cross-Codegen Sweep**:
+  - **25,465 / 25,465** functions compiled to **35.7 MB** (`37,481,740` bytes) of native ARM64 machine code in **22.09 s** (**0** errors); Rust unit tests **2/2 PASS**.
