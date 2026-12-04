@@ -10,7 +10,7 @@ name = "acjit"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
-iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder", "instr_info", "intel"] }
+iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder", "encoder", "instr_info", "intel"] }
 cranelift-codegen = { version = "0.138", default-features = false, features = ["std", "host-arch", "arm64", "x86", "unwind"] }
 cranelift-frontend = "0.138"
 target-lexicon = "0.13"

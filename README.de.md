@@ -41,7 +41,7 @@ steht in keiner Verbindung zu Ubisoft oder Valve.
 
 ## Status
 
-v0.1.2 (Lazy JIT + gebündeltes Mesa Turnip für Adreno 6xx/7xx) & v0.1.1 (AOT). Aktuelle Host- und Geräte-Nachweise stehen in
+v0.1.3 (Lazy JIT + Vortex-Mod-Manager, Nexus-Mods-Hub & nativer `.CT`-AutoAssembler u. a. für den [Definitive AC2 Parkour Mod #132](https://www.nexusmods.com/assassinscreedii/mods/132) + gebündeltes Mesa Turnip für Adreno 6xx/7xx) & v0.1.1 (AOT). Aktuelle Host- und Geräte-Nachweise stehen in
 [`port/RECOMP_STATUS.md`](port/RECOMP_STATUS.md).
 
 ## Schnellstart (Lazy-JIT-APK — ohne PC-Build)

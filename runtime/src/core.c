@@ -652,7 +652,65 @@ __attribute__((constructor)) static void tm_core_ctor(void) { recomp_yield_hook 
 
 /* ------------------------------------------------ host -> guest calls */
 #ifdef AC_LAZY_JIT
+#define AC_CT_SYNC_PAD_VA 0xFFFFF010u
+static uint32_t g_ct_btn_vas[16];
+static int g_ct_btn_count;
+
+void ac_ct_init_pad_sync(void) {
+    g_ct_btn_count = ac_ct_get_button_vas(g_ct_btn_vas);
+    if (g_ct_btn_count > 0) {
+        TM_INFO("ac_ct: live XInput pad sync active (%d/16 button symbols)", g_ct_btn_count);
+    }
+}
+
+static void ac_ct_sync_pad_buttons(void) {
+    if (g_ct_btn_count <= 0) return;
+    extern int tm_input_pad_get_slot(int i, uint8_t *p);
+    uint8_t x[16];
+    memset(x, 0, sizeof x);
+    int ok = tm_input_pad_get_slot(0, x);
+    uint16_t btns = 0;
+    uint8_t lt = 0, rt = 0;
+    if (ok) {
+        memcpy(&btns, x + 4, 2);
+        lt = x[6];
+        rt = x[7];
+    }
+    /* Order matches BUTTON_SYMBOL_NAMES in jit/src/ce_table.rs:
+     * 0:A, 1:X, 2:Y, 3:B, 4:DPadDown, 5:DPadLeft, 6:DPadUp, 7:DPadRight,
+     * 8:Back, 9:Start, 10:LT, 11:LB, 12:RT, 13:RB, 14:LS, 15:RS */
+    const uint8_t vals[16] = {
+        (uint8_t)((btns & 0x1000u) != 0),
+        (uint8_t)((btns & 0x4000u) != 0),
+        (uint8_t)((btns & 0x8000u) != 0),
+        (uint8_t)((btns & 0x2000u) != 0),
+        (uint8_t)((btns & 0x0002u) != 0),
+        (uint8_t)((btns & 0x0004u) != 0),
+        (uint8_t)((btns & 0x0001u) != 0),
+        (uint8_t)((btns & 0x0008u) != 0),
+        (uint8_t)((btns & 0x0020u) != 0),
+        (uint8_t)((btns & 0x0010u) != 0),
+        (uint8_t)(lt > 30u),
+        (uint8_t)((btns & 0x0100u) != 0),
+        (uint8_t)(rt > 30u),
+        (uint8_t)((btns & 0x0200u) != 0),
+        (uint8_t)((btns & 0x0040u) != 0),
+        (uint8_t)((btns & 0x0080u) != 0),
+    };
+    for (int i = 0; i < 16; i++) {
+        if (g_ct_btn_vas[i]) wr8(g_ct_btn_vas[i], vals[i]);
+    }
+}
+
 int ac_jit_try_host(uint32_t va, uint32_t expected_ret, uint32_t *next_va) {
+    /* 0. Clean-room CT mod live pad button sync callback (preserves all guest regs) */
+    if (__builtin_expect(va == AC_CT_SYNC_PAD_VA, 0)) {
+        ac_ct_sync_pad_buttons();
+        uint32_t ret_va = rd32(g_esp);
+        g_esp += 4;
+        *next_va = ret_va;
+        return 1;
+    }
     /* 1. Manual host overrides */
     if (__builtin_expect(g_override_count != 0, 0) &&
         (g_override_bloom[OVR_BIT(va) >> 6] >> (OVR_BIT(va) & 63) & 1)) {

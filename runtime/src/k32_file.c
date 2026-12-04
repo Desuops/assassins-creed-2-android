@@ -103,7 +103,26 @@ int tm_path_to_host(const char *winpath, char *out, size_t cap) {
     size_t root_len;
     const char *gamew = "/AssassinsCreed";
     if (norm[0] == 'C' && prefix_ci(rest, gamew)) {
-        snprintf(host, sizeof host, "%s%s", g_game_dir, rest + strlen(gamew));
+        /* Non-destructive Mod Manager VFS overlay: check <userDir>/mods/deployed/ first. */
+        const char *sub = rest + strlen(gamew);
+        if (*sub) {
+            char ov_root[1200];
+            snprintf(ov_root, sizeof ov_root, "%s/mods/deployed", g_user_dir);
+            struct stat st_ov;
+            if (stat(ov_root, &st_ov) == 0 && S_ISDIR(st_ov.st_mode)) {
+                char ov_path[2048];
+                snprintf(ov_path, sizeof ov_path, "%s%s", ov_root, sub);
+                size_t ov_root_len = strlen(ov_root);
+                size_t ovL = strlen(ov_path);
+                while (ovL > ov_root_len + 1 && ov_path[ovL - 1] == '/') ov_path[--ovL] = 0;
+                resolve_ci(ov_path, ov_root_len);
+                if (stat(ov_path, &st_ov) == 0 && S_ISREG(st_ov.st_mode)) {
+                    snprintf(out, cap, "%s", ov_path);
+                    return 0;
+                }
+            }
+        }
+        snprintf(host, sizeof host, "%s%s", g_game_dir, sub);
         root_len = strlen(g_game_dir);
     } else if (norm[0] == 'C' && prefix_ci(rest, "/Temp")) {
         snprintf(host, sizeof host, "%s%s", g_temp_dir, rest + 5);

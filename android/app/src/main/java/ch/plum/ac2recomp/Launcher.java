@@ -27,6 +27,8 @@ import android.widget.TextView;
 final class Launcher {
     interface Actions {
         void play();
+        void openMods();
+        int activeModCount();
         void importFolder();
         void importZip();
         void cancelImport();
@@ -199,6 +201,9 @@ final class Launcher {
         play.setEnabled(ready);
         play.setAlpha(ready ? 1f : 0.35f);
         panel.addView(play);
+        int activeMods = act.activeModCount();
+        String modsLabel = activeMods > 0 ? S.f(R.string.btn_mods_active, activeMods) : S.t(R.string.btn_mods);
+        panel.addView(button(modsLabel, false, x -> act.openMods()));
         panel.addView(button(S.t(ready ? R.string.btn_reimport : R.string.btn_import), !ready, x -> showImport()));
         panel.addView(button(S.t(R.string.btn_settings), false, x -> showSettings()));
         panel.addView(button(S.t(R.string.btn_quit), false, x -> act.quit()));

@@ -40,7 +40,7 @@ or endorsed by Ubisoft or Valve.
 
 ## Status
 
-v0.1.2 (Lazy JIT + bundled Mesa Turnip for Adreno 6xx/7xx) & v0.1.1 (AOT). See [`port/RECOMP_STATUS.md`](port/RECOMP_STATUS.md) for current host and
+v0.1.3 (Lazy JIT + Vortex-style Mod Manager, Nexus Mods Hub & native `.CT` AutoAssembler for mods like [Definitive AC2 Parkour Mod #132](https://www.nexusmods.com/assassinscreedii/mods/132) + bundled Mesa Turnip for Adreno 6xx/7xx) & v0.1.1 (AOT). See [`port/RECOMP_STATUS.md`](port/RECOMP_STATUS.md) for current host and
 device verification status.
 
 ## Quick Start (Lazy JIT APK — No PC Build Needed)

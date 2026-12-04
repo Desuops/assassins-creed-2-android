@@ -1099,6 +1099,10 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             Mnemonic::Maxpd => SSE_MAXPD,
             Mnemonic::Fxsave => SSE_FXSAVE,
             Mnemonic::Fxrstor => SSE_FXRSTOR,
+            Mnemonic::Haddps => SSE_HADDPS,
+            Mnemonic::Haddpd => SSE_HADDPD,
+            Mnemonic::Hsubps => SSE_HSUBPS,
+            Mnemonic::Hsubpd => SSE_HSUBPD,
             _ => return Ok(false),
         };
 

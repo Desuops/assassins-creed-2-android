@@ -15,6 +15,11 @@ extern "C" {
 int  ac_jit_init(const char *cache_dir, uint32_t exe_base, const uint8_t *exe_ptr,
                  uint32_t exe_size, const uint32_t *eh_vas, uint32_t eh_count);
 int  ac_jit_add_image(uint32_t base, const uint8_t *ptr, uint32_t size);
+int  ac_jit_add_raw_code(uint32_t base, const uint8_t *ptr, uint32_t size);
+int  ac_ct_apply_mods(const char *manifest_path, uint32_t exe_base, uint8_t *exe_ptr,
+                      uint32_t exe_size, uint32_t cave_base, uint8_t *cave_ptr,
+                      uint32_t cave_size, uint32_t sync_pad_va);
+int  ac_ct_get_button_vas(uint32_t *out_16);
 void ac_jit_call(void *cpu, uintptr_t mem_base, uint32_t target_va, uint32_t expected_ret);
 void ac_jit_run_unwrapped(void *cpu, uintptr_t mem_base, uint32_t target_va, uint32_t expected_ret);
 void ac_jit_stats(uint64_t *compiled_out, uint64_t *cached_out);

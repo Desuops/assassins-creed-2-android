@@ -274,6 +274,30 @@ int tm_run(const char *exe_path) {
     watchdog_start();
 #ifdef AC_LAZY_JIT
     {
+        /* Apply active Cheat Engine .CT mods BEFORE ac_jit_init so the JIT compiles
+         * patched guest code & code caves cleanly and keys its cache by mod fingerprint. */
+        extern void ac_ct_init_pad_sync(void);
+        char ct_manifest[1100];
+        snprintf(ct_manifest, sizeof ct_manifest, "%s/mods/active_ct.json", g_user_dir);
+        uint32_t ct_cave_sz = 4u << 20;
+        uint32_t ct_cave = tm_vm_alloc(0, ct_cave_sz, 0x3000, 0x40);
+        int ct_scripts = 0;
+        if (ct_cave) {
+            ct_scripts = ac_ct_apply_mods(
+                ct_manifest,
+                g_image.image_base,
+                (uint8_t *)G2H(g_image.image_base),
+                g_image.size_of_image,
+                ct_cave,
+                (uint8_t *)G2H(ct_cave),
+                ct_cave_sz,
+                0xFFFFF010u);
+            if (ct_scripts > 0) {
+                ac_ct_init_pad_sync();
+                TM_INFO("ac_ct: applied %d AutoAssembler script(s) (cave=%08X)", ct_scripts, ct_cave);
+            }
+        }
+
         char cdir[1100];
         const char *env_cdir = getenv("AC_JIT_CACHE_DIR");
         if (env_cdir && *env_cdir) snprintf(cdir, sizeof cdir, "%s", env_cdir);
@@ -284,7 +308,10 @@ int tm_run(const char *exe_path) {
                     g_image.size_of_image, eh_vas, eh_n);
         uint64_t comp = 0, cached = 0;
         ac_jit_stats(&comp, &cached);
-        tm_status("Image mapped (Lazy JIT, %llu cached functions)", (unsigned long long)cached);
+        if (ct_scripts > 0)
+            tm_status("Image mapped (Lazy JIT, %llu cached, %d mod scripts)", (unsigned long long)cached, ct_scripts);
+        else
+            tm_status("Image mapped (Lazy JIT, %llu cached functions)", (unsigned long long)cached);
     }
 #else
     tm_status("Image mapped, %u lifted functions available", recomp_dispatch_count);

@@ -70,6 +70,17 @@ impl MappedPe32 {
         }
     }
 
+    /// Wrap a raw executable code-cave arena (e.g. assembled `.CT` mod hooks) with no PE header.
+    pub fn from_raw_code(base: u32, bytes: *const u8, size: usize) -> Self {
+        Self {
+            base,
+            bytes,
+            size,
+            code_lo: base,
+            code_hi: base.saturating_add(size as u32),
+        }
+    }
+
     #[inline]
     pub fn contains_code(&self, va: u32) -> bool {
         va >= self.code_lo && va < self.code_hi

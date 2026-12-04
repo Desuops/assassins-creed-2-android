@@ -73,8 +73,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private View overlay;
     private Launcher launcher;
     private SharedPreferences prefs;
+    private Ac2ModCatalog modCatalog;
+    private Ac2ModManagerDialog modManager;
     private volatile GameImporter importer;
-    static final int REQ_TREE = 11, REQ_ZIP = 12;
+    static final int REQ_TREE = 11, REQ_ZIP = 12, REQ_MOD_FILE = 13, REQ_MOD_FOLDER = 14;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private static boolean started;      // the game runs once per process, whatever happens to the activity
     private boolean surfaceReady, startPending, overlayPinned, resumed;
@@ -219,13 +221,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             pm.addThermalStatusListener(getMainExecutor(), this::onThermal);
             onThermal(pm.getCurrentThermalStatus());
         }
+        modCatalog = new Ac2ModCatalog(userDir());
         launcher = new Launcher(this, prefs, new Launcher.Actions() {
             @Override public void play() { startGame(); }
+            @Override public void openMods() { openModManager(null); }
+            @Override public int activeModCount() { return modCatalog != null ? modCatalog.activeModCount() : 0; }
             @Override public void importFolder() { pickFolder(); }
             @Override public void importZip() { pickZip(); }
             @Override public void cancelImport() { GameImporter im = importer; if (im != null) im.cancel(); }
             @Override public void onLanguageChanged(String lang) {
                 S.apply(MainActivity.this, lang);
+                modManager = null;
                 touchPad.refreshLabels();
                 launcher.refreshTexts();
                 refreshLauncher();
@@ -277,6 +283,39 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 nativeSetEnv("DXVK_CONFIG_FILE", conf.getAbsolutePath());
             } catch (Exception e) { Log.e(TAG, "dxvk_conf", e); }
         }
+        String importModPath = getIntent().getStringExtra("import_mod");
+        if (importModPath != null && !importModPath.isEmpty()) {
+            File mf = new File(importModPath);
+            if (mf.isFile()) {
+                try {
+                    modCatalog.importLocalFile(mf, null, -1);
+                    modCatalog.deploy();
+                    launcher.refreshPage();
+                    Log.i(TAG, "import_mod ok: " + importModPath);
+                } catch (Exception e) {
+                    Log.e(TAG, "import_mod failed", e);
+                }
+            }
+        }
+        String nxm = extractNxmUri(getIntent());
+        if (nxm != null) {
+            ui.post(() -> openModManager(nxm));
+        } else if (getIntent().getBooleanExtra("open_mods", false)) {
+            ui.post(() -> openModManager(null));
+        } else if (getIntent().getBooleanExtra("open_nexus", false)) {
+            ui.post(() -> {
+                openModManager(null);
+                new Ac2NexusModsDialog(this, modCatalog.getDownloadsDir(), isGermanLang(), (f, nm, mid) -> {
+                    try {
+                        modCatalog.importLocalFile(f, nm, mid);
+                        modCatalog.deploy();
+                        if (modManager != null) modManager.refreshAll();
+                        launcher.refreshPage();
+                    } catch (Exception e) { Log.e(TAG, "nexus import", e); }
+                }).show();
+            });
+        }
+
         String url = getIntent().getStringExtra("import_url");
         boolean autostart = getIntent().getBooleanExtra("autostart", false);  // "--ez autostart true" skips the start screen
         overlayPinned = getIntent().getBooleanExtra("show_log", false) || "1".equals(Launcher.get(prefs, "log"));
@@ -437,6 +476,48 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
 
     // ---- import (Storage Access Framework) ----------------------------------------
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String nxm = extractNxmUri(intent);
+        if (nxm != null && !started) ui.post(() -> openModManager(nxm));
+    }
+
+    private static String extractNxmUri(Intent intent) {
+        if (intent == null || intent.getData() == null) return null;
+        String s = intent.getData().toString();
+        return s.toLowerCase(java.util.Locale.ROOT).startsWith("nxm://") ? s : null;
+    }
+
+    private boolean isGermanLang() {
+        return "German".equalsIgnoreCase(Launcher.get(prefs, "lang"));
+    }
+
+    void openModManager(String pendingNxm) {
+        if (modManager == null) {
+            modManager = new Ac2ModManagerDialog(this, modCatalog, isGermanLang(), new Ac2ModManagerDialog.Host() {
+                @Override public void onPickModFile() { pickModFile(); }
+                @Override public void onPickModFolder() { pickModFolder(); }
+                @Override public void onModsChanged() { launcher.refreshPage(); }
+            });
+        }
+        if (pendingNxm != null) modManager.showWithNxm(pendingNxm);
+        else modManager.show();
+    }
+
+    void pickModFile() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        try { startActivityForResult(i, REQ_MOD_FILE); } catch (Exception e) { launcher.setStatusNotice(S.f(R.string.no_picker, e.getMessage())); }
+    }
+
+    void pickModFolder() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try { startActivityForResult(i, REQ_MOD_FOLDER); } catch (Exception e) { launcher.setStatusNotice(S.f(R.string.no_picker, e.getMessage())); }
+    }
+
     void pickFolder() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -451,6 +532,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_MOD_FILE || req == REQ_MOD_FOLDER) {
+            if (res == RESULT_OK && data != null && data.getData() != null && modManager != null) {
+                if (req == REQ_MOD_FILE) modManager.handlePickedFileUri(data.getData());
+                else modManager.handlePickedFolderUri(data.getData());
+            }
+            return;
+        }
         if (res != RESULT_OK || data == null || data.getData() == null) { launcher.showImport(); return; }
         Uri uri = data.getData();
         long zipSize = -1;
@@ -506,6 +594,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     void startGame() {
         if (started || !gameReady() || importer != null) return;
         if (!surfaceReady) { startPending = true; return; }
+        if (modCatalog != null) modCatalog.ensureDeployedQuiet();
         started = true;
         launcher.root.setVisibility(View.GONE);
         kbdButton.setVisibility(View.VISIBLE);

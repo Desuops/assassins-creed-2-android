@@ -5,6 +5,7 @@
 
 pub mod arena;
 pub mod cache;
+pub mod ce_table;
 pub mod cpu;
 pub mod decoder;
 pub mod helpers;
@@ -42,6 +43,8 @@ struct JitEngine {
     cache: RwLock<Option<DiskCache>>,
     compiled_count: AtomicU64,
     cached_count: AtomicU64,
+    mod_fp: RwLock<String>,
+    ct_button_vas: RwLock<[u32; 16]>,
 }
 
 impl JitEngine {
@@ -56,6 +59,8 @@ impl JitEngine {
             cache: RwLock::new(None),
             compiled_count: AtomicU64::new(0),
             cached_count: AtomicU64::new(0),
+            mod_fp: RwLock::new(String::new()),
+            ct_button_vas: RwLock::new([0u32; 16]),
         }
     }
 
@@ -219,14 +224,26 @@ pub unsafe extern "C" fn ac_jit_init(
     let code_hi = pe.code_hi;
     {
         let mut imgs = eng.images.write().unwrap();
-        imgs.clear();
-        imgs.push(pe);
+        // Keep any pre-registered raw code-cave arenas (e.g. from active `.CT` mods)
+        imgs.retain(|m| m.base != exe_base);
+        imgs.insert(0, pe);
     }
 
-    // Fingerprint first 4 MiB of the mapped image (fast, unique per build) for the cache key.
+    // Fingerprint first 4 MiB of the mapped image (plus active `.CT` mod fingerprint if any)
+    // so vanilla and modded profiles each keep their own warm JIT cache without colliding.
     let fp_len = (exe_size as usize).min(4 * 1024 * 1024);
     let fp_slice = core::slice::from_raw_parts(exe_ptr, fp_len);
-    let sha16 = sha256::hex16(&sha256::sha256(fp_slice));
+    let base_digest = sha256::sha256(fp_slice);
+    let mod_fp = eng.mod_fp.read().unwrap().clone();
+    let sha16 = if mod_fp.is_empty() {
+        sha256::hex16(&base_digest)
+    } else {
+        let mut combined = Vec::with_capacity(32 + 4 + mod_fp.len());
+        combined.extend_from_slice(&base_digest);
+        combined.extend_from_slice(b"|CT:");
+        combined.extend_from_slice(mod_fp.as_bytes());
+        sha256::hex16(&sha256::sha256(&combined))
+    };
 
     if !cache_dir.is_null() {
         if let Ok(dir) = CStr::from_ptr(cache_dir).to_str() {
@@ -263,6 +280,97 @@ pub unsafe extern "C" fn ac_jit_add_image(base: u32, ptr: *const u8, size: u32) 
     );
     engine().images.write().unwrap().push(pe);
     0
+}
+
+/// Register a raw executable code-cave region (e.g. assembled `.CT` mod scripts).
+#[no_mangle]
+pub unsafe extern "C" fn ac_jit_add_raw_code(base: u32, ptr: *const u8, size: u32) -> i32 {
+    if ptr.is_null() || size == 0 {
+        return -1;
+    }
+    let pe = MappedPe32::from_raw_code(base, ptr, size as usize);
+    eprintln!(
+        "ac_jit_add_raw_code base=0x{base:08x} size=0x{size:x} code=0x{:08x}..0x{:08x}",
+        pe.code_lo, pe.code_hi
+    );
+    engine().images.write().unwrap().push(pe);
+    0
+}
+
+/// Apply active Cheat Engine `.CT` tables from `manifest_path` (and/or `AC_CT_FILE` env var)
+/// directly into the mapped guest PE image and guest code-cave arena BEFORE `ac_jit_init`.
+/// Returns number of applied AutoAssembler scripts (>= 0), or -1 on fatal error.
+#[no_mangle]
+pub unsafe extern "C" fn ac_ct_apply_mods(
+    manifest_path: *const c_char,
+    exe_base: u32,
+    exe_ptr: *mut u8,
+    exe_size: u32,
+    cave_base: u32,
+    cave_ptr: *mut u8,
+    cave_size: u32,
+    sync_pad_va: u32,
+) -> i32 {
+    if exe_ptr.is_null() || cave_ptr.is_null() || cave_size < 0x4000 {
+        return -1;
+    }
+    let mut specs = Vec::new();
+    if !manifest_path.is_null() {
+        if let Ok(mp) = CStr::from_ptr(manifest_path).to_str() {
+            if let Ok(json) = std::fs::read_to_string(mp) {
+                specs.extend(ce_table::parse_manifest_json(&json));
+            }
+        }
+    }
+    if let Ok(extra) = std::env::var("AC_CT_FILE") {
+        let p = extra.trim();
+        if !p.is_empty() && !specs.iter().any(|s| s.path == p) {
+            specs.push(ce_table::ActiveTableSpec {
+                path: p.to_string(),
+                disabled: std::collections::HashSet::new(),
+                values: std::collections::HashMap::new(),
+            });
+        }
+    }
+    if specs.is_empty() {
+        return 0;
+    }
+
+    let rep = ce_table::apply_tables(
+        &specs,
+        exe_base,
+        exe_ptr,
+        exe_size,
+        cave_base,
+        cave_ptr,
+        cave_size,
+        sync_pad_va,
+    );
+    let eng = engine();
+    *eng.mod_fp.write().unwrap() = rep.fingerprint_hex.clone();
+    *eng.ct_button_vas.write().unwrap() = rep.button_vas;
+    if rep.cave_bytes_used > 0 {
+        let pe = MappedPe32::from_raw_code(cave_base, cave_ptr, rep.cave_bytes_used as usize);
+        eng.images.write().unwrap().push(pe);
+    }
+    rep.scripts_applied as i32
+}
+
+/// Copy the 16 resolved controller button symbol VAs (`buttonA`..`buttonRS`) for live XInput sync.
+#[no_mangle]
+pub unsafe extern "C" fn ac_ct_get_button_vas(out_16: *mut u32) -> i32 {
+    if out_16.is_null() {
+        return 0;
+    }
+    let vas = *engine().ct_button_vas.read().unwrap();
+    let mut count = 0;
+    for i in 0..16 {
+        *out_16.add(i) = vas[i];
+        if vas[i] != 0 {
+            count += 1;
+        }
+    }
+    count
 }
 
 /// Main guest call trampoline invoked by both C runtime (`tm_call_guest_v`) and JIT `CALL` instructions.

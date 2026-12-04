@@ -16,6 +16,8 @@
     <string name="import_eta">" · %1$d:%2$02d rimanenti"</string>
     <string name="import_progress">"%1$.2f / %2$.2f GB · %3$.0f MB/s%4$s\n%5$s"</string>
     <string name="btn_play">"GIOCA"</string>
+    <string name="btn_mods">"MOD"</string>
+    <string name="btn_mods_active">"MOD (%1$d attive)"</string>
     <string name="btn_import">"IMPORTA DATI DI GIOCO"</string>
     <string name="btn_reimport">"REIMPORTA DATI DI GIOCO"</string>
     <string name="btn_settings">"IMPOSTAZIONI"</string>

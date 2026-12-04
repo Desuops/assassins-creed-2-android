@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.3-lazy — 2026-12-04
+- **Vortex-Style Android Mod Manager & Nexus Mods Hub (ported from Skyrim SE64 Android)**:
+  - Added full in-app **Mod Manager** (`Ac2ModManagerDialog`, `Ac2ModCatalog`) accessible directly from the Launcher (`MODS` button with active mod badge, localized EN/DE/FR/IT/ES): supports `.CT`, `.zip`, `.forge`, `.asi`, and folder imports, priority load order (`▲`/`▼`), Profiles, Deploy/Purge, Conflict & VFS inspector, and per-script/option toggles (`Scripts .CT` tab).
+  - Added built-in **★ Nexus Mods Hub & Direct Downloader** (`Ac2NexusModsClient`, `Ac2NexusModsDialog`, `nxm://assassinscreedii/...` deep-link handler): curated AC2 essentials led by **#132 Definitive AC2 Parkour Mod**, Trending/Updated/New feeds, direct Mod-ID/URL lookup, optional API Key for 1-tap Premium CDN downloads, and an integrated Nexus Browser WebView that catches Free/Slow/Manual downloads automatically.
+- **Native On-Device Cheat Engine `.CT` AutoAssembler Engine & Virtual Mod VFS Overlay (`jit/src/ce_table.rs`, `runtime/src/k32_file.c`, `runtime/src/core.c`, `runtime/src/thread.c`)**:
+  - Clean-room XML `.CT` parser + 2-pass x86-32 AutoAssembler powered by `iced-x86::Encoder` that assembles `[ENABLE]` scripts directly into a 4 MiB guest code-cave arena and patches guest PE hooks before `ac_jit_init` (with separate mod-salted ARM64/x86-64 JIT disk cache keys so vanilla and modded profiles never collide).
+  - Added `SSE_HADDPS`/`HADDPD`/`HSUBPS`/`HSUBPD` lowering in `jit/src/mmx.rs` + `lower_fp.rs`.
+  - Clean-room virtual `"EaglePatchAC2.asi"` `PadProxyPC::Update` bridge + live 16-button XInput sync (`buttonA..buttonRS`) so **Definitive AC2 Parkour Mod (`Definitive_AC2_v10.CT`, Nexus #132)** works out of the box with both physical controllers and on-screen touch controls — zero PC Cheat Engine or external DLLs required.
+  - Non-destructive VFS file overlay (`<userDir>/mods/deployed/`) checked ahead of base game files for `.forge` / `Videos/` / `SoundData/` / `Resources/` overrides.
+  - **Verified live on both Host x86-64 Lazy JIT and iPlay 60 Mini Turbo ARM64 (Snapdragon 6 Gen 1 / Adreno 710, Turnip Vulkan 1.4.335)**: **42 / 42** AutoAssembler scripts (**294** hooks, 392 KB code caves, 179/179 Cranelift-compiled cave functions, 16/16 live XInput button symbols) assembled and ran cleanly with **0** errors.
+
 ## 0.1.2-lazy — 2026-12-04
 - **Bundled Mesa Turnip v26.0.0-R8 GMEM + `libadrenotools` for Qualcomm Adreno 6xx/7xx (`android/native/vk_driver.cpp`)**:
   - Live hardware testing on **iPlay 60 Mini Turbo (Snapdragon 6 Gen 1 / Adreno 710, driver `512.615.84`)** uncovered severe GMEM binning / tile-duplication & UI static-noise artifacts in Qualcomm's proprietary Vulkan 1.1 driver under DXVK 1.9 (reproduced identically in both AOT and Lazy JIT builds).
