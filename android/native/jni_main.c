@@ -64,11 +64,13 @@ static void fatal_hold(const char *why) {
     for (;;) pause();
 }
 
+extern const char *acGetVulkanDriverSummary(void);
 static void *boot(void *arg) {
     (void)arg;
     tm_path_set_roots(g_paths[1], g_paths[2], g_paths[3]);
     char lp[1100]; snprintf(lp, sizeof lp, "%s/ac2recomp.log", g_paths[2]);
     g_logfile = fopen(lp, "w");
+    TM_INFO("%s", acGetVulkanDriverSummary());
     int r = tm_run(g_paths[0]);
     tm_status("Guest entry returned %d", r);
     return NULL;

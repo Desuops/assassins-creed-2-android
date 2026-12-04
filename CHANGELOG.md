@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.4-lazy — 2026-12-04
+- **SELinux-Safe Auto-Turnip Detection for Adreno 6xx/7xx (`android/native/vk_driver.cpp`, fixes #2)**:
+  - On Android 13/14+ OEM ROMs (such as Realme UI / ColorOS on Realme GT Neo 3T Snapdragon 870 / Adreno 650, OnePlus, Xiaomi, Samsung), SELinux blocks reading `/sys/class/kgsl/kgsl-3d0/gpu_model`, causing `Auto (Turnip)` to fall back silently to the broken stock Qualcomm Vulkan driver (flat gray environment, black face/mouth depth patches, blurry CPU DXT fallback textures).
+  - Added a universal SELinux-safe system `libvulkan.so` `vkGetPhysicalDeviceProperties` probe (`vendorID == 0x5143` Qualcomm + `"Adreno ... 6xx/7xx"`) whenever kgsl sysfs is unreadable, while keeping Adreno 8xx and non-Qualcomm GPUs on the System driver.
+  - Also logs the detected GPU model & chosen Vulkan driver directly into `ac2recomp.log` (`Copy Log`) for instant diagnostics.
+
 ## 0.1.3-lazy — 2026-12-04
 - **Vortex-Style Android Mod Manager & Nexus Mods Hub (ported from Skyrim SE64 Android)**:
   - Added full in-app **Mod Manager** (`Ac2ModManagerDialog`, `Ac2ModCatalog`) accessible directly from the Launcher (`MODS` button with active mod badge, localized EN/DE/FR/IT/ES): supports `.CT`, `.zip`, `.forge`, `.asi`, and folder imports, priority load order (`▲`/`▼`), Profiles, Deploy/Purge, Conflict & VFS inspector, and per-script/option toggles (`Scripts .CT` tab).
