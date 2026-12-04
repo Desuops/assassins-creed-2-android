@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.5-lazy — 2026-12-04
+- **Redesigned AC2 On-Screen Touch Gamepad Layout (`TouchPad.java`)**:
+  - Replaced the generic Xbox circle overlay with an AC2-native puppeteering touch layout:
+    - **Left side**: `PAUSE` (`START`), `MAP` (`BACK`), `CAM` (`RS` / Parkour Mode), `CONFIRM` (`A`), vector crosshair target-lock (`LT`), and double-ring left analog stick.
+    - **Right side**: quick-weapon bar (`MEDS` / `BLADE` / `SWORD` / `FISTS` mapped to D-pad), utility row (`INV` = `RB`, `MOVIE` = `LS`, `CENTER` = `LB`), and lower-right puppeteering cluster (`PROFILE` High-Profile toggle = `RT`, `HEAD` = `Y`, `PUNCH` = `X`, `GENTLE` = `B`, `FEET` = `A`), plus free-screen camera drag.
+
 ## 0.1.4-lazy — 2026-12-04
 - **SELinux-Safe Auto-Turnip Detection for Adreno 6xx/7xx (`android/native/vk_driver.cpp`, fixes #2)**:
   - On Android 13/14+ OEM ROMs (such as Realme UI / ColorOS on Realme GT Neo 3T Snapdragon 870 / Adreno 650, OnePlus, Xiaomi, Samsung), SELinux blocks reading `/sys/class/kgsl/kgsl-3d0/gpu_model`, causing `Auto (Turnip)` to fall back silently to the broken stock Qualcomm Vulkan driver (flat gray environment, black face/mouth depth patches, blurry CPU DXT fallback textures).

@@ -11,58 +11,82 @@ import android.view.MotionEvent;
 import android.view.View;
 
 /**
- * On-screen Xbox-style gamepad for devices without a controller (phones, tablets), laid out for
- * the game's controls:
- *   - left: a floating analog stick (move), wherever the thumb lands in the lower-left area
- *   - right: dragging on free screen turns the camera (right stick, proportional to the drag)
- *   - A B X Y face buttons (legs, empty hand, weapon hand, head), LT held (target lock),
- *     RT as a latch ("HOCH": high profile stays on until tapped again), LB / RB
- *   - a small D-pad (weapons) and BACK (map) / START (menu)
- * It reports a complete XInput state through {@link Listener}.
+ * Custom AC2 on-screen touch gamepad layout:
+ *   - Top-left: PAUSE (START), MAP (BACK), CAM (RS / Parkour Mode), CONFIRM (A)
+ *   - Mid-left: Crosshair target-lock button (LT) + floating/idle left analog stick
+ *   - Top-right: MEDS (D-Left), BLADE (D-Up), SWORD (D-Right), FISTS (D-Down)
+ *   - Upper-right: INV (RB), MOVIE (LS), CENTER (LB)
+ *   - Lower-right: PROFILE (RT high-profile toggle), HEAD (Y), PUNCH (X), GENTLE (B), FEET (A)
+ *   - Free right-screen drag turns the camera (right analog stick).
  */
 public class TouchPad extends View {
     public interface Listener { void onPad(int buttons, int lt, int rt, int lx, int ly, int rx, int ry); }
 
-    static final int DUP = 0x0001, DDOWN = 0x0002, DLEFT = 0x0004, DRIGHT = 0x0008, START = 0x0010, BACK = 0x0020,
+    static final int DUP = 0x0001, DDOWN = 0x0002, DLEFT = 0x0004, DRIGHT = 0x0008,
+            START = 0x0010, BACK = 0x0020, LS = 0x0040, RS = 0x0080,
             LB = 0x0100, RB = 0x0200, A = 0x1000, B = 0x2000, X = 0x4000, Y = 0x8000;
     static final int LT = -1, RT = -2;
 
-    /** A round button: centre and radius as fractions of the view height; x from the right edge when right=true. */
+    enum Shape { CIRCLE, RECT, PILL, CROSSHAIR }
+
+    /** Button positioned in units of view height; x measured from right edge when right=true. */
     static final class Btn {
-        String label; final int bit; final boolean right; final float fx, fy, fr; final int color;
-        float cx, cy, r; int pointer = -1;
-        Btn(String label, int bit, boolean right, float fx, float fy, float fr, int color) {
-            this.label = label; this.bit = bit; this.right = right; this.fx = fx; this.fy = fy; this.fr = fr; this.color = color;
+        final String label;
+        final int bit;
+        final Shape shape;
+        final boolean right;
+        final float fx, fy, fw, fh; // for CIRCLE/CROSSHAIR: fw=radius*2, fh=radius*2
+        float cx, cy, hw, hh;
+        int pointer = -1;
+
+        Btn(String label, int bit, Shape shape, boolean right, float fx, float fy, float fw, float fh) {
+            this.label = label;
+            this.bit = bit;
+            this.shape = shape;
+            this.right = right;
+            this.fx = fx;
+            this.fy = fy;
+            this.fw = fw;
+            this.fh = fh;
         }
     }
-    private static final int GREEN = Color.rgb(96, 186, 70), RED = Color.rgb(214, 64, 52), BLUE = Color.rgb(64, 128, 222),
-            YELLOW = Color.rgb(232, 190, 40), GREY = Color.rgb(200, 204, 212);
+
     private final Btn[] btns = {
-            new Btn("A", A, true, 0.30f, 0.80f, 0.075f, GREEN),
-            new Btn("B", B, true, 0.15f, 0.65f, 0.075f, RED),
-            new Btn("X", X, true, 0.45f, 0.65f, 0.075f, BLUE),
-            new Btn("Y", Y, true, 0.30f, 0.50f, 0.075f, YELLOW),
-            new Btn(S.t(R.string.touch_high), RT, true, 0.13f, 0.30f, 0.085f, GREY),
-            new Btn(S.t(R.string.touch_lock), LT, true, 0.36f, 0.27f, 0.07f, GREY),
-            new Btn("RB", RB, true, 0.13f, 0.11f, 0.055f, GREY),
-            new Btn("LB", LB, true, 0.36f, 0.09f, 0.055f, GREY),
-            new Btn("☰", START, true, 0.62f, 0.07f, 0.045f, GREY),
-            new Btn("◫", BACK, false, 0.62f, 0.07f, 0.045f, GREY),
-            new Btn("▲", DUP, false, 0.22f, 0.11f, 0.045f, GREY),
-            new Btn("▼", DDOWN, false, 0.22f, 0.31f, 0.045f, GREY),
-            new Btn("◀", DLEFT, false, 0.12f, 0.21f, 0.045f, GREY),
-            new Btn("▶", DRIGHT, false, 0.32f, 0.21f, 0.045f, GREY),
+            // Left cluster
+            new Btn("PAUSE",   START,  Shape.RECT,      false, 0.200f, 0.145f, 0.180f, 0.092f),
+            new Btn("MAP",     BACK,   Shape.RECT,      false, 0.405f, 0.145f, 0.180f, 0.092f),
+            new Btn("CAM",     RS,     Shape.CIRCLE,    false, 0.600f, 0.145f, 0.142f, 0.142f),
+            new Btn("CONFIRM", A,      Shape.RECT,      false, 0.200f, 0.280f, 0.180f, 0.092f),
+            new Btn("",        LT,     Shape.CROSSHAIR, false, 0.560f, 0.485f, 0.138f, 0.138f),
+
+            // Right top weapon bar (D-pad)
+            new Btn("MEDS",    DLEFT,  Shape.RECT,      true,  0.710f, 0.170f, 0.160f, 0.086f),
+            new Btn("BLADE",   DUP,    Shape.RECT,      true,  0.530f, 0.170f, 0.160f, 0.086f),
+            new Btn("SWORD",   DRIGHT, Shape.RECT,      true,  0.350f, 0.170f, 0.160f, 0.086f),
+            new Btn("FISTS",   DDOWN,  Shape.RECT,      true,  0.170f, 0.170f, 0.160f, 0.086f),
+
+            // Right utility row
+            new Btn("INV",     RB,     Shape.CIRCLE,    true,  0.590f, 0.305f, 0.138f, 0.138f),
+            new Btn("MOVIE",   LS,     Shape.PILL,      true,  0.385f, 0.292f, 0.182f, 0.090f),
+            new Btn("CENTER",  LB,     Shape.PILL,      true,  0.170f, 0.292f, 0.182f, 0.090f),
+
+            // Right action cluster (High Profile + Head/Punch/Gentle/Feet diamond)
+            new Btn("PROFILE", RT,     Shape.CIRCLE,    true,  0.505f, 0.510f, 0.140f, 0.140f),
+            new Btn("HEAD",    Y,      Shape.CIRCLE,    true,  0.245f, 0.505f, 0.154f, 0.154f),
+            new Btn("PUNCH",   X,      Shape.CIRCLE,    true,  0.375f, 0.640f, 0.154f, 0.154f),
+            new Btn("GENTLE",  B,      Shape.CIRCLE,    true,  0.115f, 0.640f, 0.154f, 0.154f),
+            new Btn("FEET",    A,      Shape.CIRCLE,    true,  0.245f, 0.780f, 0.154f, 0.154f),
     };
 
-    void refreshLabels() {
-        for (Btn b : btns) {
-            if (b.bit == RT) b.label = S.t(R.string.touch_high);
-            else if (b.bit == LT) b.label = S.t(R.string.touch_lock);
-        }
-        invalidate();
-    }
+    void refreshLabels() { invalidate(); }
+
     private final Listener listener;
-    private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), ring = new Paint(Paint.ANTI_ALIAS_FLAG), text = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint glyph = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF rectTmp = new RectF();
+
     private int stickPointer = -1, camPointer = -1;
     private float stickX0, stickY0, stickX, stickY, camX, camY;
     private float camDx, camDy;                 // smoothed drag speed -> right stick
@@ -74,22 +98,39 @@ public class TouchPad extends View {
         super(c);
         listener = l;
         ring.setStyle(Paint.Style.STROKE);
+        glyph.setStyle(Paint.Style.STROKE);
+        glyph.setStrokeCap(Paint.Cap.ROUND);
         text.setTextAlign(Paint.Align.CENTER);
-        text.setTypeface(Typeface.create(Typeface.DEFAULT_BOLD, Typeface.BOLD));
+        text.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        text.setShadowLayer(3.5f, 0f, 1.5f, 0xCC000000);
         setHapticFeedbackEnabled(true);
     }
 
-    private float stickRadius() { return getHeight() * 0.13f; }
-    private boolean inStickZone(float x, float y) { return x < getWidth() * 0.40f && y > getHeight() * 0.42f; }
-    private boolean inCameraZone(float x, float y) { return x > getWidth() * 0.40f; }
+    private float stickRadius() { return getHeight() * 0.160f; }
+    private boolean inStickZone(float x, float y) { return x < getWidth() * 0.42f && y > getHeight() * 0.36f; }
+    private boolean inCameraZone(float x, float y) { return x >= getWidth() * 0.40f; }
 
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
-        for (Btn b : btns) { b.r = b.fr * h; b.cx = b.right ? w - b.fx * h : b.fx * h; b.cy = b.fy * h; }
-        ring.setStrokeWidth(Math.max(2f, h * 0.004f));
+        for (Btn b : btns) {
+            b.hw = b.fw * 0.5f * h;
+            b.hh = b.fh * 0.5f * h;
+            b.cx = b.right ? w - b.fx * h : b.fx * h;
+            b.cy = b.fy * h;
+        }
+        ring.setStrokeWidth(Math.max(2.5f, h * 0.0052f));
+        glyph.setStrokeWidth(Math.max(2.5f, h * 0.0055f));
     }
 
     private Btn hit(float x, float y) {
-        for (Btn b : btns) { float dx = x - b.cx, dy = y - b.cy, rr = b.r * 1.2f; if (dx * dx + dy * dy <= rr * rr) return b; }
+        for (Btn b : btns) {
+            float dx = x - b.cx, dy = y - b.cy;
+            if (b.shape == Shape.CIRCLE || b.shape == Shape.CROSSHAIR) {
+                float rr = b.hw * 1.15f;
+                if (dx * dx + dy * dy <= rr * rr) return b;
+            } else {
+                if (Math.abs(dx) <= b.hw * 1.08f && Math.abs(dy) <= b.hh * 1.12f) return b;
+            }
+        }
         return null;
     }
 
@@ -117,7 +158,7 @@ public class TouchPad extends View {
                     if (pid == stickPointer) { stickX = e.getX(i); stickY = e.getY(i); }
                     else if (pid == camPointer) {
                         float dt = Math.max(8f, e.getEventTime() - camLast);
-                        float vx = (e.getX(i) - camX) / dt, vy = (e.getY(i) - camY) / dt;   // px per ms
+                        float vx = (e.getX(i) - camX) / dt, vy = (e.getY(i) - camY) / dt;
                         camDx = camDx * 0.5f + vx * 0.5f; camDy = camDy * 0.5f + vy * 0.5f;
                         camX = e.getX(i); camY = e.getY(i); camLast = e.getEventTime();
                     }
@@ -158,18 +199,18 @@ public class TouchPad extends View {
             if (len > 1f) { dx /= len; dy /= len; }
             lx = clamp(dx * 32767f); ly = clamp(-dy * 32767f);
         }
-        if (camPointer >= 0) {   // ~1.2 px/ms of drag = full deflection
+        if (camPointer >= 0) {
             rx = clamp(camDx / 1.2f * 32767f); ry = clamp(-camDy / 1.2f * 32767f);
         }
         if (buttons != lastButtons || lt != lastLt || rt != lastRt || lx != lastLx || ly != lastLy || rx != lastRx || ry != lastRy) {
             lastButtons = buttons; lastLt = lt; lastRt = rt; lastLx = lx; lastLy = ly; lastRx = rx; lastRy = ry;
             listener.onPad(buttons, lt, rt, lx, ly, rx, ry);
         }
-        // a camera drag that stops moving must stop turning: decay while the finger rests
         if (camPointer >= 0 && (camDx != 0 || camDy != 0)) {
             removeCallbacks(decay); postDelayed(decay, 40);
         }
     }
+
     private final Runnable decay = () -> {
         if (camPointer < 0) return;
         camDx *= 0.6f; camDy *= 0.6f;
@@ -177,30 +218,87 @@ public class TouchPad extends View {
         report();
     };
 
+    private void drawCrosshair(Canvas c, float cx, float cy, float r, int color) {
+        glyph.setColor(color);
+        float innerR = r * 0.44f;
+        c.drawCircle(cx, cy, innerR, glyph);
+        float t0 = innerR * 0.55f, t1 = r * 0.68f;
+        c.drawLine(cx, cy - t1, cx, cy - t0, glyph);
+        c.drawLine(cx, cy + t0, cx, cy + t1, glyph);
+        c.drawLine(cx - t1, cy, cx - t0, cy, glyph);
+        c.drawLine(cx + t0, cy, cx + t1, cy, glyph);
+        fill.setColor(color);
+        c.drawCircle(cx, cy, Math.max(3f, r * 0.11f), fill);
+    }
+
     @Override protected void onDraw(Canvas c) {
         float h = getHeight();
-        text.setTextSize(h * 0.035f);
         for (Btn b : btns) {
-            boolean on = b.pointer >= 0 || (b.bit == RT && highProfile);
-            fill.setColor(on ? Color.argb(150, Color.red(b.color), Color.green(b.color), Color.blue(b.color)) : Color.argb(46, 255, 255, 255));
-            c.drawCircle(b.cx, b.cy, b.r, fill);
-            ring.setColor(Color.argb(on ? 230 : 120, Color.red(b.color), Color.green(b.color), Color.blue(b.color)));
-            c.drawCircle(b.cx, b.cy, b.r, ring);
-            text.setColor(Color.argb(on ? 255 : 200, 255, 255, 255));
-            text.setTextSize(h * (b.label.length() > 2 ? 0.026f : 0.04f));
-            c.drawText(b.label, b.cx, b.cy + text.getTextSize() * 0.36f, text);
+            boolean latched = (b.bit == RT && highProfile);
+            boolean pressed = (b.pointer >= 0);
+            boolean on = pressed || latched;
+
+            int strokeCol = latched ? Color.argb(245, 255, 196, 0)
+                    : pressed ? Color.argb(245, 255, 255, 255)
+                    : Color.argb(205, 220, 226, 236);
+            int fillCol = latched ? Color.argb(120, 255, 196, 0)
+                    : pressed ? Color.argb(120, 255, 255, 255)
+                    : Color.argb(105, 10, 12, 18);
+            int labelCol = latched ? Color.argb(255, 255, 228, 110)
+                    : pressed ? Color.argb(255, 255, 255, 255)
+                    : Color.argb(235, 240, 244, 250);
+
+            fill.setColor(fillCol);
+            ring.setColor(strokeCol);
+
+            if (b.shape == Shape.CIRCLE || b.shape == Shape.CROSSHAIR) {
+                c.drawCircle(b.cx, b.cy, b.hw, fill);
+                c.drawCircle(b.cx, b.cy, b.hw, ring);
+            } else if (b.shape == Shape.RECT) {
+                rectTmp.set(b.cx - b.hw, b.cy - b.hh, b.cx + b.hw, b.cy + b.hh);
+                c.drawRect(rectTmp, fill);
+                c.drawRect(rectTmp, ring);
+            } else {
+                rectTmp.set(b.cx - b.hw, b.cy - b.hh, b.cx + b.hw, b.cy + b.hh);
+                c.drawRoundRect(rectTmp, b.hh, b.hh, fill);
+                c.drawRoundRect(rectTmp, b.hh, b.hh, ring);
+            }
+
+            if (b.shape == Shape.CROSSHAIR) {
+                drawCrosshair(c, b.cx, b.cy, b.hw, labelCol);
+            } else if (!b.label.isEmpty()) {
+                text.setColor(labelCol);
+                float sz = h * 0.034f;
+                text.setTextSize(sz);
+                float maxW = (b.shape == Shape.CIRCLE ? b.hw * 1.62f : b.hw * 1.72f);
+                float tw = text.measureText(b.label);
+                if (tw > maxW && tw > 0f) text.setTextSize(sz * (maxW / tw));
+                Paint.FontMetrics fm = text.getFontMetrics();
+                float baseline = b.cy - (fm.ascent + fm.descent) * 0.5f;
+                c.drawText(b.label, b.cx, baseline, text);
+            }
         }
+
+        // Left analog stick (double-ring with filled inner thumbstick knob)
+        float r = stickRadius();
+        float sx0 = stickPointer >= 0 ? stickX0 : Math.min(getWidth() * 0.16f, h * 0.29f);
+        float sy0 = stickPointer >= 0 ? stickY0 : h * 0.715f;
+        float dx = 0f, dy = 0f;
         if (stickPointer >= 0) {
-            float r = stickRadius();
-            fill.setColor(Color.argb(40, 255, 255, 255)); c.drawCircle(stickX0, stickY0, r, fill);
-            ring.setColor(Color.argb(140, 255, 255, 255)); c.drawCircle(stickX0, stickY0, r, ring);
-            float dx = stickX - stickX0, dy = stickY - stickY0, len = (float) Math.hypot(dx, dy);
+            dx = stickX - stickX0;
+            dy = stickY - stickY0;
+            float len = (float) Math.hypot(dx, dy);
             if (len > r) { dx = dx / len * r; dy = dy / len * r; }
-            fill.setColor(Color.argb(140, 255, 255, 255)); c.drawCircle(stickX0 + dx, stickY0 + dy, r * 0.42f, fill);
-        } else {
-            ring.setColor(Color.argb(60, 255, 255, 255));
-            float r = stickRadius();
-            c.drawCircle(getWidth() * 0.16f, h * 0.74f, r, ring);
         }
+        fill.setColor(Color.argb(95, 10, 12, 18));
+        c.drawCircle(sx0, sy0, r, fill);
+        ring.setColor(Color.argb(stickPointer >= 0 ? 235 : 200, 220, 226, 236));
+        c.drawCircle(sx0, sy0, r, ring);
+
+        float knobR = r * 0.56f;
+        fill.setColor(Color.argb(stickPointer >= 0 ? 180 : 140, 88, 94, 106));
+        c.drawCircle(sx0 + dx, sy0 + dy, knobR, fill);
+        ring.setColor(Color.argb(stickPointer >= 0 ? 245 : 210, 226, 232, 242));
+        c.drawCircle(sx0 + dx, sy0 + dy, knobR, ring);
     }
 }
