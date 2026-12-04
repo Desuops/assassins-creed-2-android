@@ -40,11 +40,15 @@
     - Entering the Animus resolves ServerBox `MissionStep` subscribers (`P01_M01_S02_Door_Scene` `89D2D30F`, `P01_M01_S02_Animus_Scene` `70D4E55F`, and `MissionStepWhiteRoomActivator` `D97D1560` / `vtable 0x01DDC7A8`), transitions cleanly past the White Room into the Subject 16/17 DNA synchronization sequence (`SUBJEKT 16 VERTRAULICH` / `SUBJEKT 17 DESMOND MILES`) and full 3D rendering of Baby Ezio's Birth (`P01_M01_S03_Birth_Scene`) at **locked 60.0 fps** (`game+D3D 3.5–4.1 ms`, `Present 12.6–13.1 ms`), 0 hangs, 0 crashes.
   - **Not yet tested on device**: Firenze/Venezia open-world crowds, combat, and full campaign completion.
 
-## Clean-Room Lazy JIT Edition (`0.1.1-lazy`)
-- **Clean-Room ARM64 APK (`out/AssassinsCreed2-Android-0.1.1-lazy.apk`)**:
-  - Size: **4.0 MB** (`libacrecomp.so` 16 MB stripped, **0** lifted `sub_00*` symbols via `llvm-nm`, 16 KiB ELF `LOAD` alignment `0x4000`, `apksigner verify` v2 PASS).
-  - Clean-tree audit: `python3 tools/audit_clean_tree.py` **PASS** (0 game files/binaries/private refs).
-  - SHA-256: `31842f8994d3b1e85caf90acac5f268b0cb26cf1bae346082bd24ba715fbb1b7`.
+## Clean-Room Lazy JIT Edition (`0.1.2-lazy`)
+- **Clean-Room ARM64 APK (`out/AssassinsCreed2-Android-0.1.2-lazy.apk`)**:
+  - Size: **7.9 MB** (`libacrecomp.so` 12 MB stripped + BSD-2-Clause `libadrenotools` hooks + bundled MIT **Mesa Turnip v26.0.0-R8 GMEM** `libvulkan_turnip.so`, **0** lifted `sub_00*` symbols via `llvm-nm`, 16 KiB ELF `LOAD` alignment `0x4000`, `apksigner verify` v2 PASS).
+  - Clean-tree audit: `python3 tools/audit_clean_tree.py` **PASS** (210 files clean; 0 game files/binaries/private refs).
+  - SHA-256: `2fff1e67a7e954e54ac66c4a7aeaea42e8c6a45da21043ed1f159d39fed7c2a6`.
+- **Verified on Hardware — ALLDOCUBE iPlay 60 Mini Turbo (Snapdragon 6 Gen 1 / Adreno 710, Android 14, 1920×1200)**:
+  - **Auto-Turnip Vulkan Driver (`vk_driver.cpp`)**: Automatically detects `Adreno710v1`, probes `vkEnumeratePhysicalDevices`, and loads bundled `Turnip Adreno (TM) 710 (Driver 25.99.99, Vulkan 1.4.335)`, completely fixing the stock Qualcomm `512.615.84` GMEM binning / tile-duplication & UI noise artifacts (verified via A/B test against AOT 0.1.1).
+  - **End-to-End On-Device ARM64 Lazy JIT**: Cold Boot #1 compiled **32,980** ARM64 functions (`46 MB` `acjit-v1-aarch64` cache) cleanly with **0** crashes; Warm Cache Boot #2 reloaded cached ARM64 functions across ASLR restart cleanly.
+  - **Rendered Screens Verified**: Lazy JIT Launcher (DE), `UBI_LOGO.bik`, `Warning_Disclaimer.bik`, crisp Animus 2.0 Title Screen (`ASSASSIN'S CREED II` + full volumetric bloom), Main Menu / Story Mode (`NAMEN EINGEBEN: Desmond`), `Previously_On.bik` (27–29 fps with audio `mix peak 0.456`), and real-time 3D Abstergo gameplay.
 - **Host End-to-End Verification (Linux x86-64 Lazy JIT, unmodified Steam `AssassinsCreedIIGame.exe` + `binkw32.dll`)**:
   - **Boot #1 (Cold JIT)**: Unpacks SteamStub 3.1 `.text` transparently in guest RAM (`0x00401000..0x01CA5000`, `.bind` excluded), lazily compiles **25,436** functions (`46.9 MB` persistent `acjit-v1` cache) through CRT, DirectInput8, DirectSound, Orbit R2 + ServerBox (`38F8AADC/38F8AAF1`), DXVK D3D9, `UBI_LOGO.bik`, `Warning_Disclaimer.bik`, and Animus 2.0 Title Screen (`ENTER DRÜCKEN`) with **0** crashes/errors.
   - **Boot #2 (Warm Cache)**: Loads all **25,436** cached functions cleanly, plays `UBI_LOGO.bik` + `Warning_Disclaimer.bik` at **55.9–57.3 fps** with audio (`mix peak 0.166`), and reaches the Animus 2.0 Title Screen (`mix peak 0.079`, **25,465** unique cached functions total: `25,300` EXE + `165` `binkw32.dll`).

@@ -19,9 +19,9 @@ on:
         required: false
         default: false
       release_tag:
-        description: 'Release tag name when publish_release=true (e.g. v0.1.1-lazy)'
+        description: 'Release tag name when publish_release=true (e.g. v0.1.2-lazy)'
         required: false
-        default: 'v0.1.1-lazy'
+        default: 'v0.1.2-lazy'
 
 permissions:
   contents: write
@@ -66,7 +66,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG="${{ github.ref_name }}"
           else
-            TAG="${{ github.event.inputs.release_tag || 'v0.1.1-lazy' }}"
+            TAG="${{ github.event.inputs.release_tag || 'v0.1.2-lazy' }}"
           fi
           APK=$(ls out/AssassinsCreed2-Android-*-lazy.apk | head -n 1)
           NOTES="Clean-room **Lazy JIT Edition** (~4 MB, zero copyrighted game files, no PC build required). Install on ARM64 Android, import your legally owned **PC Steam Assassin's Creed II** folder or ZIP in the launcher, and play — SteamStub 3.1 decrypts transparently in memory and x86 code from \`AssassinsCreedIIGame.exe\` and \`binkw32.dll\` compiles on-device via Cranelift ARM64 JIT into a persistent cache."

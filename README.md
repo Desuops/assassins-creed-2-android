@@ -4,7 +4,8 @@ The PC version of **Assassin's Creed II** as a native Android app (arm64), playa
 local savegames. Two editions are supported from the same codebase:
 
 - **Lazy JIT Edition (Recommended — Direct APK, no PC build required):** Download the clean-room
-  APK (~4 MB, **zero** copyrighted game code or assets) from [Releases](https://github.com/zwaetschge/assassins-creed-2-android/releases)
+  APK (~8 MB, **zero** copyrighted game code or assets, includes bundled MIT Mesa Turnip v26.0.0-R8
+  for Adreno 6xx/7xx GPUs) from [Releases](https://github.com/zwaetschge/assassins-creed-2-android/releases)
   or build it with `./build.sh --lazy`. Import your legally owned **PC Steam Assassin's Creed II**
   folder or ZIP in the launcher; SteamStub 3.1 decrypts transparently in memory and an on-device
   Rust `iced-x86` + Cranelift ARM64 JIT compiles encountered x86 functions from
@@ -39,7 +40,7 @@ or endorsed by Ubisoft or Valve.
 
 ## Status
 
-v0.1.1 (AOT & Lazy JIT). See [`port/RECOMP_STATUS.md`](port/RECOMP_STATUS.md) for current host and
+v0.1.2 (Lazy JIT + bundled Mesa Turnip for Adreno 6xx/7xx) & v0.1.1 (AOT). See [`port/RECOMP_STATUS.md`](port/RECOMP_STATUS.md) for current host and
 device verification status.
 
 ## Quick Start (Lazy JIT APK — No PC Build Needed)

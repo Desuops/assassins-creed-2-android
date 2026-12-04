@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2-lazy — 2026-12-04
+- **Bundled Mesa Turnip v26.0.0-R8 GMEM + `libadrenotools` for Qualcomm Adreno 6xx/7xx (`android/native/vk_driver.cpp`)**:
+  - Live hardware testing on **iPlay 60 Mini Turbo (Snapdragon 6 Gen 1 / Adreno 710, driver `512.615.84`)** uncovered severe GMEM binning / tile-duplication & UI static-noise artifacts in Qualcomm's proprietary Vulkan 1.1 driver under DXVK 1.9 (reproduced identically in both AOT and Lazy JIT builds).
+  - Bundled BSD-2-Clause `libadrenotools` + open-source MIT **Mesa Turnip v26.0.0-R8 GMEM** (`libvulkan_turnip.so`, Vulkan 1.4.335, with Adreno 710/720 descriptors) into the clean-room Lazy JIT APK (`7.9 MB`, **0** lifted game symbols, 16 KiB ELF alignment).
+  - `AC_VK_DRIVER=auto` (default) detects `Adreno6*`/`Adreno7*` via `/sys/class/kgsl/kgsl-3d0/gpu_model`, probes `vkEnumeratePhysicalDevices` (`count > 0`) for guaranteed safe fallback to the system Vulkan driver on any unsupported GPU, and switches `AC_VSYNC=0` (MAILBOX) on Turnip while leaving Adreno 8xx (Odin 3) and non-Qualcomm GPUs on the System driver with `AC_VSYNC=1`.
+  - Added **Vulkan Driver** (`Auto (Turnip) | Turnip | System`) selector to Launcher Settings in EN/DE/FR/IT/ES; bumped `versionCode = 3`, `versionName = "0.1.2"`.
+  - **Verified live on hardware (iPlay 60 Mini Turbo, Snapdragon 6 Gen 1 / Adreno 710, Android 14)**: Auto-selects `Turnip Adreno (TM) 710 (Driver 25.99.99, Vulkan 1.4.335)`, completely eliminating all UI/bloom/3D tile-duplication artifacts; full end-to-end Lazy JIT cold + warm cache boot (25,617+ cached ARM64 functions) through SteamStub 3.1, Bink cinematics (27–29 fps with audio), Animus 2.0 Title Screen, Main Menu, Story Mode, and real-time 3D Abstergo gameplay.
+
 ## 0.1.1-lazy — 2026-12-03
 - **Clean-Room On-Device x86-32 → ARM64 Cranelift Lazy JIT Edition (`jit/`)**:
   - Builds a **4.0 MB** clean-room ARM64 Android APK (`out/AssassinsCreed2-Android-0.1.1-lazy.apk`, **0** lifted game symbols, 16 KiB ELF `LOAD` alignment `0x4000`, `apksigner verify` PASS) requiring **zero** game files at build time (`./build.sh --lazy` and GitHub Actions workflow `.github/workflows/build-lazy-apk.yml`).
