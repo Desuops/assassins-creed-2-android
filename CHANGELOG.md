@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.7-lazy — 2026-12-05
+- **DirectSound Audio Stutter & Cutscene Delay Fix (`runtime/src/core.c`, `runtime/src/thread.c`, `runtime/src/ac_dsound.c`, `gfx/d3d9/d3d9_glue.cpp`, fixes #4)**:
+  - Made the cooperative guest machine lock (`tm_machine_lock`) **priority-ordered** using Win32 `SetThreadPriority()`, so DARE audio streaming threads immediately preempt lower-priority worker threads instead of starving during heavy 3D frames.
+  - Released the guest machine lock across Vulkan swapchain `Present()` and ensured a cooperative yield every frame even when below the FPS target.
+  - Raised the AAudio ringbuffer floor to ≥ 32 ms (`max(burst * 6, 1536)` frames) and DirectSound's write-cursor safety margin from 10 ms to 20 ms to eliminate crackling/repeated audio chunks on Adreno 6xx and Mali devices.
+- **Launcher Graphics Quality Presets & First-Boot Widescreen Fix (`Launcher.java`, `MainActivity.java`, `jni_main.c`, `android_wsi.cpp`, addresses #3, #4, #5)**:
+  - Added **Graphics quality** (`In-game | High | Medium | Low (Performance)`) in Launcher Settings (EN/DE/FR/IT/ES), syncing `EnvironmentQuality`, `TextureQuality`, `ShadowQuality`, `ReflectionQuality`, `CharacterQuality`, `PostFX`, and `MultiSampleType` in `Assassin2.ini` while keeping `In-game` edits intact.
+  - Creates `Assassin2.ini` at the exact device aspect ratio on first launch and removes legacy 5:4 `1280×1024` fallback modes from `android_wsi.cpp` so widescreen phones never stretch `1280×1024`.
+- **Fast Zero-Allocation CPU DXT1/DXT3/DXT5 Fallback for Mali GPUs (`gfx/d3d9/dxt_decode.h`, `d3d9_locks.inc`, `d3d9_bridge.cpp`, addresses #5)**:
+  - Replaced the allocating full-surface scalar DXT decoder with a zero-allocation sub-rect decoder (`decodeDXTRectInto`) writing pre-packed `uint32_t` RGBA8 pixels directly into the native D3D9 surface with exact multiply-shift reciprocals (no division in hot loops) and branchless unrolled 4×4 interior blocks.
+  - Rate-limited `"CPU DXT fallback texture"` log output to eliminate hundreds of synchronous `fflush()` disk stalls during streaming on Mali-G57.
+- **Lazy JIT ARM64 NEON, XMM/Flags SSA & Inline x87 Optimization (`jit/src/`, `acjit-v3` cache, addresses #3, #4, #5)**:
+  - Lowered `MINPS`, `MAXPS`, `MINPD`, `MAXPD`, `RCPPS`, `RSQRTPS`, `CMPPS`, `CMPSS`, `PUNPCKLQDQ`/`UNPCKLPD`, and `PUNPCKHQDQ`/`UNPCKHPD` natively to Cranelift/NEON instead of falling back to C `SseOp` helpers in Havok physics and Scimitar skinning.
+  - Added per-function XMM SSA register liveness tracking, dead entry-flag elimination, and inline x87 FPU lowering (`ac_jit_fp_recenter`) to cut guest CPU overhead across Adreno 6xx/7xx and Mali devices.
+
 ## 0.1.6-lazy — 2026-12-05
 - **Render Resolution Selector in Launcher Settings (`Launcher.java`, `MainActivity.java`, `jni_main.c`, `android_wsi.cpp`)**:
   - Added **Resolution** (`Native | 900p | 720p (Balanced) | 540p (Performance)`) in Launcher Settings (localized EN/DE/FR/IT/ES), preserving each device's exact aspect ratio (e.g. `1280×720` / `960×540` on 16:9 handhelds like AYN Thor Max, `1600×720` on 20:9 phones) with zero stretching or black bars.

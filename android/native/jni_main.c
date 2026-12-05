@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static char g_status[512] = "";
@@ -97,28 +98,117 @@ static void compute_render_size(int sw, int sh, int *ow, int *oh) {
     *ow = sw; *oh = sh;
 }
 
+static void mkdir_p_local(const char *path) {
+    char buf[1200];
+    snprintf(buf, sizeof buf, "%s", path);
+    for (char *p = buf + 1; *p; p++) {
+        if (*p == '/') { *p = 0; mkdir(buf, 0775); *p = '/'; }
+    }
+    mkdir(buf, 0775);
+}
+
 /* Keep Assassin2.ini DisplayWidth/DisplayHeight aligned with the Launcher's Resolution setting
- * so switching between Native / 900p / 720p / 540p takes effect immediately on existing saves. */
-static void sync_ini_resolution(const char *user_dir, int rw, int rh) {
+ * and optionally apply a Launcher Graphics Quality preset (AC_GRAPHICS=high|medium|low).
+ * Also creates Assassin2.ini on first launch so AC2 never falls back to stretched 1280x1024. */
+static void sync_ini_settings(const char *user_dir, int rw, int rh) {
     if (!user_dir || rw <= 0 || rh <= 0) return;
-    char path[1200], tmp[1220];
-    snprintf(path, sizeof path, "%s/Users/Player/AppData/Roaming/Ubisoft/Assassin's Creed 2/Assassin2.ini", user_dir);
+    const char *gfx = getenv("AC_GRAPHICS");
+    int preset = -1; /* -1 = in-game, 0 = low, 1 = medium, 2 = high */
+    if (gfx && strcmp(gfx, "low") == 0) preset = 0;
+    else if (gfx && strcmp(gfx, "medium") == 0) preset = 1;
+    else if (gfx && strcmp(gfx, "high") == 0) preset = 2;
+
+    int env_q = (preset == 2) ? 3 : (preset == 1) ? 1 : 0;
+    int tex_q = (preset == 2) ? 2 : (preset == 1) ? 1 : 0;
+    int shd_q = (preset == 2) ? 2 : (preset == 1) ? 1 : 0;
+    int ref_q = (preset == 2) ? 2 : (preset == 1) ? 1 : 0;
+    int chr_q = (preset == 2) ? 2 : (preset == 1) ? 1 : 0;
+    int postfx = (preset == 0) ? 0 : 1;
+
+    char dir[1150], path[1200], tmp[1220];
+    snprintf(dir, sizeof dir, "%s/Users/Player/AppData/Roaming/Ubisoft/Assassin's Creed 2", user_dir);
+    snprintf(path, sizeof path, "%s/Assassin2.ini", dir);
     FILE *in = fopen(path, "r");
-    if (!in) return;
+    if (!in) {
+        mkdir_p_local(dir);
+        FILE *fp = fopen(path, "w");
+        if (!fp) return;
+        fprintf(fp, "[Graphics]\n");
+        fprintf(fp, "MonitorDesc=Vulkan Display Adapter\n");
+        fprintf(fp, "DisplayWidth=%d\n", rw);
+        fprintf(fp, "DisplayHeight=%d\n", rh);
+        fprintf(fp, "RefreshRate=60\n");
+        fprintf(fp, "MultiSampleType=0\n");
+        fprintf(fp, "VSync=1\n");
+        if (preset >= 0) {
+            fprintf(fp, "EnvironmentQuality=%d\n", env_q);
+            fprintf(fp, "TextureQuality=%d\n", tex_q);
+            fprintf(fp, "ShadowQuality=%d\n", shd_q);
+            fprintf(fp, "ReflectionQuality=%d\n", ref_q);
+            fprintf(fp, "CharacterQuality=%d\n", chr_q);
+            fprintf(fp, "PostFX=%d\n", postfx);
+        }
+        fclose(fp);
+        return;
+    }
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     FILE *out = fopen(tmp, "w");
     if (!out) { fclose(in); return; }
     char line[512];
-    int changed = 0;
+    int changed = 0, in_gfx = 0;
+    int seen_w = 0, seen_h = 0, seen_env = 0, seen_tex = 0, seen_shd = 0, seen_ref = 0, seen_chr = 0, seen_pfx = 0, seen_ms = 0;
     while (fgets(line, sizeof line, in)) {
-        if (strncmp(line, "DisplayWidth=", 13) == 0) {
-            fprintf(out, "DisplayWidth=%d\n", rw);
-            changed = 1;
-        } else if (strncmp(line, "DisplayHeight=", 14) == 0) {
-            fprintf(out, "DisplayHeight=%d\n", rh);
-            changed = 1;
+        if (line[0] == '[') {
+            if (in_gfx) {
+                if (!seen_w) { fprintf(out, "DisplayWidth=%d\n", rw); changed = 1; }
+                if (!seen_h) { fprintf(out, "DisplayHeight=%d\n", rh); changed = 1; }
+                if (preset >= 0) {
+                    if (!seen_env) { fprintf(out, "EnvironmentQuality=%d\n", env_q); changed = 1; }
+                    if (!seen_tex) { fprintf(out, "TextureQuality=%d\n", tex_q); changed = 1; }
+                    if (!seen_shd) { fprintf(out, "ShadowQuality=%d\n", shd_q); changed = 1; }
+                    if (!seen_ref) { fprintf(out, "ReflectionQuality=%d\n", ref_q); changed = 1; }
+                    if (!seen_chr) { fprintf(out, "CharacterQuality=%d\n", chr_q); changed = 1; }
+                    if (!seen_pfx) { fprintf(out, "PostFX=%d\n", postfx); changed = 1; }
+                    if (!seen_ms)  { fprintf(out, "MultiSampleType=0\n"); changed = 1; }
+                }
+            }
+            in_gfx = (strncmp(line, "[Graphics]", 10) == 0);
+            fputs(line, out);
+            continue;
+        }
+        if (in_gfx && strncmp(line, "DisplayWidth=", 13) == 0) {
+            fprintf(out, "DisplayWidth=%d\n", rw); seen_w = 1; changed = 1;
+        } else if (in_gfx && strncmp(line, "DisplayHeight=", 14) == 0) {
+            fprintf(out, "DisplayHeight=%d\n", rh); seen_h = 1; changed = 1;
+        } else if (in_gfx && preset >= 0 && strncmp(line, "EnvironmentQuality=", 19) == 0) {
+            fprintf(out, "EnvironmentQuality=%d\n", env_q); seen_env = 1; changed = 1;
+        } else if (in_gfx && preset >= 0 && strncmp(line, "TextureQuality=", 15) == 0) {
+            fprintf(out, "TextureQuality=%d\n", tex_q); seen_tex = 1; changed = 1;
+        } else if (in_gfx && preset >= 0 && strncmp(line, "ShadowQuality=", 14) == 0) {
+            fprintf(out, "ShadowQuality=%d\n", shd_q); seen_shd = 1; changed = 1;
+        } else if (in_gfx && preset >= 0 && strncmp(line, "ReflectionQuality=", 18) == 0) {
+            fprintf(out, "ReflectionQuality=%d\n", ref_q); seen_ref = 1; changed = 1;
+        } else if (in_gfx && preset >= 0 && strncmp(line, "CharacterQuality=", 17) == 0) {
+            fprintf(out, "CharacterQuality=%d\n", chr_q); seen_chr = 1; changed = 1;
+        } else if (in_gfx && preset >= 0 && strncmp(line, "PostFX=", 7) == 0) {
+            fprintf(out, "PostFX=%d\n", postfx); seen_pfx = 1; changed = 1;
+        } else if (in_gfx && preset >= 0 && strncmp(line, "MultiSampleType=", 16) == 0) {
+            fprintf(out, "MultiSampleType=0\n"); seen_ms = 1; changed = 1;
         } else {
             fputs(line, out);
+        }
+    }
+    if (in_gfx) {
+        if (!seen_w) { fprintf(out, "DisplayWidth=%d\n", rw); changed = 1; }
+        if (!seen_h) { fprintf(out, "DisplayHeight=%d\n", rh); changed = 1; }
+        if (preset >= 0) {
+            if (!seen_env) { fprintf(out, "EnvironmentQuality=%d\n", env_q); changed = 1; }
+            if (!seen_tex) { fprintf(out, "TextureQuality=%d\n", tex_q); changed = 1; }
+            if (!seen_shd) { fprintf(out, "ShadowQuality=%d\n", shd_q); changed = 1; }
+            if (!seen_ref) { fprintf(out, "ReflectionQuality=%d\n", ref_q); changed = 1; }
+            if (!seen_chr) { fprintf(out, "CharacterQuality=%d\n", chr_q); changed = 1; }
+            if (!seen_pfx) { fprintf(out, "PostFX=%d\n", postfx); changed = 1; }
+            if (!seen_ms)  { fprintf(out, "MultiSampleType=0\n"); changed = 1; }
         }
     }
     fclose(in);
@@ -135,11 +225,13 @@ static void *boot(void *arg) {
     TM_INFO("%s", acGetVulkanDriverSummary());
     {
         const char *res = getenv("AC_RESOLUTION");
-        TM_INFO("render resolution: %dx%d (surface %dx%d, AC_RESOLUTION=%s)",
-                g_render_w, g_render_h, g_surf_w, g_surf_h, (res && *res) ? res : "native");
+        const char *gfx = getenv("AC_GRAPHICS");
+        TM_INFO("render resolution: %dx%d (surface %dx%d, AC_RESOLUTION=%s, AC_GRAPHICS=%s)",
+                g_render_w, g_render_h, g_surf_w, g_surf_h,
+                (res && *res) ? res : "native", (gfx && *gfx) ? gfx : "ingame");
         TM_INFO("device RAM: %lu MB (DXVK maxAvailableMemory=%d MB, lowRamMode=%s)",
                 g_ram_mb, g_dxvk_vram_mb, (g_ram_mb > 0 && g_ram_mb <= 6656) ? "on" : "off");
-        sync_ini_resolution(g_paths[2], g_render_w, g_render_h);
+        sync_ini_settings(g_paths[2], g_render_w, g_render_h);
     }
     int r = tm_run(g_paths[0]);
     tm_status("Guest entry returned %d", r);

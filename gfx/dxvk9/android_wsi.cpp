@@ -120,12 +120,6 @@ bool getDesktopDisplayMode(HMONITOR handle,WsiMode* mode){return getCurrentDispl
 bool getDisplayMode(HMONITOR handle,uint32_t index,WsiMode* mode){
     if(handle!=monitor()||!mode)return false;
     std::lock_guard<std::mutex> guard(windowMutex);
-    if(!renderWidth||!renderHeight){
-        static constexpr AndroidRenderMode pcModes[]={{640,480},{800,600},{1024,768},{1280,960},{1280,1024},{1600,1200}};
-        if(index>6)return false;
-        auto selected=index==6?AndroidRenderMode{screenWidth,screenHeight}:pcModes[index];
-        *mode={selected.width,selected.height,{60,1},32,false};return true;
-    }
     if(index>=6)return false;
     auto sizes=androidRenderModes(screenWidth,screenHeight,renderWidth?renderWidth:screenWidth,renderHeight?renderHeight:screenHeight);
     *mode={sizes[index].width,sizes[index].height,{60,1},32,false};return true;

@@ -611,6 +611,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         if (!envs.contains(";AC_LANGUAGE=")) nativeSetEnv("AC_LANGUAGE", Launcher.get(prefs, "lang"));
         if (!envs.contains(";AC_VK_DRIVER=")) nativeSetEnv("AC_VK_DRIVER", Launcher.get(prefs, "driver"));
         if (!envs.contains(";AC_RESOLUTION=")) nativeSetEnv("AC_RESOLUTION", Launcher.get(prefs, "res"));
+        if (!envs.contains(";AC_GRAPHICS=")) nativeSetEnv("AC_GRAPHICS", Launcher.get(prefs, "gfx"));
         File user = userDir();
         File temp = new File(getCacheDir(), "temp");
         user.mkdirs(); temp.mkdirs();
