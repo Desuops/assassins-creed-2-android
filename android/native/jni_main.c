@@ -65,12 +65,82 @@ static void fatal_hold(const char *why) {
 }
 
 extern const char *acGetVulkanDriverSummary(void);
+extern void dxvkAndroidSetRenderSize(uint32_t width, uint32_t height);
+void tm_user32_set_screen(int w, int h);
+void tm_user32_set_fill(int on);
+
+static int g_surf_w, g_surf_h;
+static int g_render_w, g_render_h;
+static unsigned long g_ram_mb;
+static int g_dxvk_vram_mb;
+
+static void compute_render_size(int sw, int sh, int *ow, int *oh) {
+    if (sw <= 0 || sh <= 0) { *ow = 0; *oh = 0; return; }
+    const char *spec = getenv("AC_RESOLUTION");
+    if (!spec || !*spec || strcmp(spec, "native") == 0) { *ow = sw; *oh = sh; return; }
+    int w = 0, h = 0;
+    if (sscanf(spec, "%dx%d", &w, &h) == 2 && w >= 320 && h >= 240) {
+        if (w > sw) w = sw;
+        if (h > sh) h = sh;
+        *ow = w & ~1; *oh = h & ~1;
+        return;
+    }
+    int target_h = atoi(spec);
+    if (target_h >= 240 && sh > target_h) {
+        int rh = target_h & ~1;
+        int rw = ((int)(((int64_t)sw * rh) / sh) + 1) & ~1;
+        if (rw < 320) rw = 320;
+        if (rw > sw) rw = sw & ~1;
+        *ow = rw; *oh = rh;
+        return;
+    }
+    *ow = sw; *oh = sh;
+}
+
+/* Keep Assassin2.ini DisplayWidth/DisplayHeight aligned with the Launcher's Resolution setting
+ * so switching between Native / 900p / 720p / 540p takes effect immediately on existing saves. */
+static void sync_ini_resolution(const char *user_dir, int rw, int rh) {
+    if (!user_dir || rw <= 0 || rh <= 0) return;
+    char path[1200], tmp[1220];
+    snprintf(path, sizeof path, "%s/Users/Player/AppData/Roaming/Ubisoft/Assassin's Creed 2/Assassin2.ini", user_dir);
+    FILE *in = fopen(path, "r");
+    if (!in) return;
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *out = fopen(tmp, "w");
+    if (!out) { fclose(in); return; }
+    char line[512];
+    int changed = 0;
+    while (fgets(line, sizeof line, in)) {
+        if (strncmp(line, "DisplayWidth=", 13) == 0) {
+            fprintf(out, "DisplayWidth=%d\n", rw);
+            changed = 1;
+        } else if (strncmp(line, "DisplayHeight=", 14) == 0) {
+            fprintf(out, "DisplayHeight=%d\n", rh);
+            changed = 1;
+        } else {
+            fputs(line, out);
+        }
+    }
+    fclose(in);
+    fclose(out);
+    if (changed) rename(tmp, path);
+    else unlink(tmp);
+}
+
 static void *boot(void *arg) {
     (void)arg;
     tm_path_set_roots(g_paths[1], g_paths[2], g_paths[3]);
     char lp[1100]; snprintf(lp, sizeof lp, "%s/ac2recomp.log", g_paths[2]);
     g_logfile = fopen(lp, "w");
     TM_INFO("%s", acGetVulkanDriverSummary());
+    {
+        const char *res = getenv("AC_RESOLUTION");
+        TM_INFO("render resolution: %dx%d (surface %dx%d, AC_RESOLUTION=%s)",
+                g_render_w, g_render_h, g_surf_w, g_surf_h, (res && *res) ? res : "native");
+        TM_INFO("device RAM: %lu MB (DXVK maxAvailableMemory=%d MB, lowRamMode=%s)",
+                g_ram_mb, g_dxvk_vram_mb, (g_ram_mb > 0 && g_ram_mb <= 6656) ? "on" : "off");
+        sync_ini_resolution(g_paths[2], g_render_w, g_render_h);
+    }
     int r = tm_run(g_paths[0]);
     tm_status("Guest entry returned %d", r);
     return NULL;
@@ -83,16 +153,36 @@ JNIEXPORT void JNICALL Java_ch_plum_ac2recomp_MainActivity_nativeStart(JNIEnv *e
     jstring s[4] = { exe, game, user, temp };
     for (int i = 0; i < 4; i++) { const char *u = (*env)->GetStringUTFChars(env, s[i], NULL); snprintf(g_paths[i], 1024, "%s", u); (*env)->ReleaseStringUTFChars(env, s[i], u); }
     acLoadCustomVulkanDriver(g_paths[3]);
+    if (g_surf_w > 0 && g_surf_h > 0) {
+        compute_render_size(g_surf_w, g_surf_h, &g_render_w, &g_render_h);
+        tm_user32_set_screen(g_render_w, g_render_h);
+        dxvkAndroidSetRenderSize((uint32_t)g_render_w, (uint32_t)g_render_h);
+    }
     /* DXVK writes its log and pipeline state cache next to the user data
      * (the process working directory is not writable on Android). */
     setenv("DXVK_LOG_PATH", g_paths[2], 1);
     setenv("DXVK_STATE_CACHE_PATH", g_paths[2], 1);
-    /* Image quality on top of the game's own maximum settings: 16x anisotropic filtering (cheap on
-     * mobile GPUs). A dxvk.conf given for development (DXVK_CONFIG_FILE) takes its place. */
+    {
+        long pages = sysconf(_SC_PHYS_PAGES);
+        long psize = sysconf(_SC_PAGESIZE);
+        g_ram_mb = (pages > 0 && psize > 0) ? (unsigned long)(((uint64_t)pages * (uint64_t)psize) >> 20) : 0;
+        g_dxvk_vram_mb = (g_ram_mb > 0 && g_ram_mb <= 6656) ? 512 : (g_ram_mb > 0 && g_ram_mb <= 8704) ? 1024 : 2048;
+    }
+    /* Image quality + unified-memory RAM tuning for Android. A dxvk.conf given for
+     * development (DXVK_CONFIG_FILE) takes its place. */
     if (!getenv("DXVK_CONFIG_FILE")) {
         char cp[1100]; snprintf(cp, sizeof cp, "%s/dxvk-ac.conf", g_paths[2]);
         FILE *cf = fopen(cp, "w");
-        if (cf) { fputs("d3d9.samplerAnisotropy = 16\n", cf); fclose(cf); setenv("DXVK_CONFIG_FILE", cp, 1); }
+        if (cf) {
+            fprintf(cf, "d3d9.samplerAnisotropy = 16\n");
+            fprintf(cf, "d3d9.maxAvailableMemory = %d\n", g_dxvk_vram_mb);
+            if (g_ram_mb > 0 && g_ram_mb <= 6656) {
+                fprintf(cf, "d3d9.evictManagedOnUnlock = True\n");
+                fprintf(cf, "dxvk.numCompilerThreads = 2\n");
+            }
+            fclose(cf);
+            setenv("DXVK_CONFIG_FILE", cp, 1);
+        }
     }
     /* DXVK, OpenAL Soft and the C++ runtime report on stderr, which goes nowhere
      * on Android: keep it next to the runtime log. */
@@ -135,17 +225,18 @@ JNIEXPORT jstring JNICALL Java_ch_plum_ac2recomp_MainActivity_nativeLogTail(JNIE
 /* ---- presentation target + input ---- */
 void ac_d3d9_set_window(void *window, int available); /* gfx/d3d9/d3d9_glue.cpp */
 uint32_t tm_gfx_present_count(void);                /* gfx/d3d9/d3d9_glue.cpp */
-void tm_user32_set_screen(int w, int h);
-void tm_user32_set_fill(int on);
 
 JNIEXPORT void JNICALL Java_ch_plum_ac2recomp_MainActivity_nativeSetSurface(JNIEnv *env, jclass c, jobject surface) {
     (void)c;
     ANativeWindow *w = surface ? ANativeWindow_fromSurface(env, surface) : NULL;
     if (w) {
         int ww = ANativeWindow_getWidth(w), hh = ANativeWindow_getHeight(w);
-        tm_user32_set_screen(ww, hh);
+        g_surf_w = ww; g_surf_h = hh;
+        int rw = g_render_w > 0 ? g_render_w : ww;
+        int rh = g_render_h > 0 ? g_render_h : hh;
+        tm_user32_set_screen(rw, rh);
         tm_user32_set_fill(1);          /* the game window is the whole surface */
-        __android_log_print(ANDROID_LOG_INFO, "AC2Recomp", "surface %dx%d", ww, hh);
+        __android_log_print(ANDROID_LOG_INFO, "AC2Recomp", "surface %dx%d (render %dx%d)", ww, hh, rw, rh);
         /* Ask for a steady 60 Hz (TM_REFRESH_HZ to change, 0 = leave it to the system):
          * in motion the game renders 60-75 frames per second on this class of device,
          * which a 120 Hz mode would show with uneven pacing. API 30+, looked up at run time. */

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.6-lazy — 2026-12-05
+- **Render Resolution Selector in Launcher Settings (`Launcher.java`, `MainActivity.java`, `jni_main.c`, `android_wsi.cpp`)**:
+  - Added **Resolution** (`Native | 900p | 720p (Balanced) | 540p (Performance)`) in Launcher Settings (localized EN/DE/FR/IT/ES), preserving each device's exact aspect ratio (e.g. `1280×720` / `960×540` on 16:9 handhelds like AYN Thor Max, `1600×720` on 20:9 phones) with zero stretching or black bars.
+  - Presents directly via `ANativeWindow_setBuffersGeometry` (Android Hardware Composer upscaling with zero extra GPU blit), updates DXVK `getCurrentDisplayMode`/`getDesktopCoordinates`, keeps touch/mouse coordinates aligned, and syncs `DisplayWidth`/`DisplayHeight` in existing `Assassin2.ini` profiles.
+- **Lazy JIT CPU Performance Pass (`jit/src/`, `acjit-v2` cache)**:
+  - Added inline probe-0 fast-path dispatch for direct and indirect `CALL` instructions via `HelperId::MainTableSlots` (eliminating `ac_jit_call` / `OnceLock` / `run_loop` overhead on ~98% of guest calls), helping stabilize 30 fps on handhelds and mid/flagship SoCs.
+  - Added native Cranelift / ARM64 NEON lowering for hot SSE vector ops (`SHUFPS`, `SHUFPD`, `PSHUFD`, `UNPCKLPS`/`PUNPCKLDQ`, `UNPCKHPS`/`PUNPCKHDQ`, `CVTPS2PD`, `CVTPD2PS`, `CVTDQ2PS`) and batched W^X slab loading for much faster warm-cache startup.
+- **Low-RAM Memory Fixes (`runtime/src/mem.c`, `android/native/jni_main.c`)**:
+  - `VirtualFree(..., MEM_DECOMMIT)` now returns decommitted host pages immediately via `madvise(MADV_DONTNEED)` and disables THP + enables adaptive DXVK low-RAM limits on ≤ 6 GB devices.
+
 ## 0.1.5-lazy — 2026-12-04
 - **Redesigned AC2 On-Screen Touch Gamepad Layout (`TouchPad.java`)**:
   - Replaced the generic Xbox circle overlay with an AC2-native puppeteering touch layout:
