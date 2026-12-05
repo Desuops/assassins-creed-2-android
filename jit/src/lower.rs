@@ -58,7 +58,10 @@ fn host_isa() -> &'static dyn cranelift_codegen::isa::TargetIsa {
             .expect("unsupported host arch");
         #[cfg(target_arch = "x86_64")]
         {
+            let _ = isa_builder.enable("has_sse3");
+            let _ = isa_builder.enable("has_ssse3");
             let _ = isa_builder.enable("has_sse41");
+            let _ = isa_builder.enable("has_sse42");
             let _ = isa_builder.enable("has_popcnt");
         }
         let flags = settings::Flags::new(fb);
@@ -375,6 +378,11 @@ fn compute_live_flags(decoded: &DecodedFunction) -> (HashMap<u32, u32>, u32, boo
                     }
                     break;
                 }
+                FlowControl::Return => {
+                    // Win32 / MSVC x86-32 ABI: arithmetic EFLAGS are caller-saved (dead at RET).
+                    // External tail jumps / fallthroughs still conservatively set `exits_fn = true`.
+                    break;
+                }
                 _ => {
                     exits_fn = true;
                     break;
@@ -465,7 +473,8 @@ fn compute_live_flags(decoded: &DecodedFunction) -> (HashMap<u32, u32>, u32, boo
         }
     }
     let entry_kills_arith = (entry_killed & ALL_ARITH_FLAGS) == ALL_ARITH_FLAGS;
-    (per_pc, entry_live_in, entry_kills_arith)
+    let has_tail_exit = blks.values().any(|b| b.exits_fn);
+    (per_pc, entry_live_in, entry_kills_arith || !has_tail_exit)
 }
 
 #[derive(Clone, Copy)]
@@ -596,16 +605,15 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         }
     }
 
-    fn flush_state_to_cpu(&mut self, all: bool) {
-        let mask = if all { self.usage.written_gprs } else { self.usage.written_gprs };
+    fn flush_state_to_cpu(&mut self, flush_arith_flags: bool) {
         for i in 0..8 {
-            if (mask & (1 << i)) != 0 {
+            if (self.usage.written_gprs & (1 << i)) != 0 {
                 let v = self.b.use_var(self.regs[i]);
                 self.b.ins().store(mf_trusted(), v, self.cpu, GPR_OFFSETS[i]);
             }
         }
         self.flush_xmms_to_cpu();
-        if self.usage.writes_flags {
+        if (flush_arith_flags && self.usage.writes_flags) || self.usage.uses_df {
             self.flush_eflags_to_cpu();
         }
     }
@@ -1251,7 +1259,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
     }
 
     fn emit_tail(&mut self, target_va: Value) {
-        self.flush_state_to_cpu(false);
+        self.flush_state_to_cpu(true);
         self.b.ins().return_(&[target_va]);
     }
 
@@ -2213,6 +2221,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                         self.write_gpr32(4, nesp);
                     }
                 }
+                // Win32 / MSVC x86-32 ABI: arithmetic flags are dead at RET (only flush DF if used).
                 self.flush_state_to_cpu(false);
                 self.b.ins().return_(&[ret_va]);
                 Ok(true)

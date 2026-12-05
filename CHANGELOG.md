@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.8-lazy — 2026-12-05
+- **Lazy JIT Dead-at-RET EFLAGS Elimination & `acjit-v4` Codegen Optimization (`jit/src/lower.rs`, `jit/src/cache.rs`)**:
+  - Verified across the entire `AssassinsCreedIIGame.exe` + `binkw32.dll` binary that zero `CALL` sites read arithmetic EFLAGS after `RET` (Win32/MSVC x86-32 ABI); marked arithmetic EFLAGS dead at `RET` while keeping external tail jumps conservatively flag-preserving.
+  - Eliminates prologue/epilogue EFLAGS pack/unpack instructions and dead flag (`PF`/`popcnt`, `AF`, `OF`, `CF`, `SF`, `ZF`) calculations across ~99% of guest functions and unlocks full dead-flag removal after fused `LastCmp` (`CMP`/`SUB`/`TEST`/`UCOMI*`/`FCOMI*` + `Jcc`/`SETcc`/`CMOVcc`/`FCMOV*`) comparisons.
+  - Reduces total ARM64 code size across all 25,465 swept functions from `49.95 MB` (`v0.1.6-lazy`) / `40.41 MB` (`v0.1.7-lazy`) down to **`35.55 MB`** (`-28.8%` vs `v0.1.6-lazy`, `-12.0%` vs `v0.1.7-lazy`, 0 errors) and speeds up on-device JIT compilation by **26.5%** (`40.57 s` → `29.82 s`), boosting warm host steady-state FPS by **+65%** (`32.8 fps` / `26.5 ms` → `54.1 fps` / `16.7 ms` even under CPU lavapipe).
+  - Enabled `has_sse3`/`has_ssse3`/`has_sse42` on the x86-64 debug host ISA so Cranelift lowers native SIMD shuffles without `LibCall(X86Pshufb)`.
+
 ## 0.1.7-lazy — 2026-12-05
 - **DirectSound Audio Stutter & Cutscene Delay Fix (`runtime/src/core.c`, `runtime/src/thread.c`, `runtime/src/ac_dsound.c`, `gfx/d3d9/d3d9_glue.cpp`, fixes #4)**:
   - Made the cooperative guest machine lock (`tm_machine_lock`) **priority-ordered** using Win32 `SetThreadPriority()`, so DARE audio streaming threads immediately preempt lower-priority worker threads instead of starving during heavy 3D frames.
