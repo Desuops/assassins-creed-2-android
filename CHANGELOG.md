@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.9-lazy — 2026-12-08
+- **Boot Stall & `Loading` Thread Starvation Fix (`jit/src/lower.rs`, `runtime/src/core.c`, `runtime/src/k32_core.c`, fixes #13, #14)**:
+  - Lowered x86 `PAUSE` to a cooperative `tm_machine_yield()` instead of a no-op and reduced the Lazy JIT back-edge yield interval from `65,536` to `4,096` (`0xFFF`) backward branches so spinning guest threads immediately hand off the global machine lock.
+  - Added acquire-atomic waiter tracking (`g_mach_waiters`) and **anti-starvation aging** (promotes any queued waiter bypassed ≥ 4 times) to `tm_machine_lock()` / `tm_machine_unlock()` so background `Loading` threads streaming 32 KB `DataPC.forge` chunks cannot starve against the main thread, and let `Sleep(0)` / `SwitchToThread()` briefly release the machine lock across `sched_yield()` when another thread is returning from host I/O.
+- **Abstergo `signal 11` Regression Fix (`jit/src/lower.rs`, `jit/src/cache.rs`, addresses #6, #8, #9, #10)**:
+  - Reverted the unsafe `v0.1.8-lazy` Dead-at-RET EFLAGS assumption (`acjit-v5` cache version bump) that dropped live flags across helper returns and crashed at `0x01473280` after the intro cutscene while keeping all `v0.1.6`/`v0.1.7` NEON, XMM-SSA, inline x87, and fast-call speedups.
+- **Signal-Safe `TM_WATCHDOG` & Crash-Proof Guest Memory Dumps (`runtime/src/mem.c`, `runtime/src/core.c`, `runtime/src/thread.c`, fixes #14 watchdog crash)**:
+  - Added lock-free `tm_mem_readable()` page-state guards to every guest memory read in `tm_dump_state()` so stack/header dumps never `SIGSEGV` on unmapped guard pages (`EFC2FFF0`).
+  - Replaced asynchronous `SIGUSR2` delivery in `TM_WATCHDOG` with direct, signal-free inspection of each live thread's bound `recomp_cpu_t`.
+- **Custom Vulkan Driver Import & Export Log for GitHub (`Launcher.java`, `VulkanDriverManager.java`, `vk_driver.cpp`, localized EN/DE/FR/IT/ES)**:
+  - Added on-device Custom Vulkan Driver import (standard Adrenotools `.zip` with `meta.json` or raw `.so` via Android SAF) alongside `Auto | Bundled Turnip | System` with automatic safe fallback to System Vulkan on load failure.
+  - Added **Export Log (GitHub)** (`ACTION_CREATE_DOCUMENT` `.txt`) with prepended diagnostic header (GPU, active Vulkan driver, resolution, quality preset, APK/JIT version) and teardown-spam filtering, plus fixed CI tag builds so GitHub Actions no longer clobbers release APKs with an ephemeral debug keystore (`#11`).
+
 ## 0.1.8-lazy — 2026-12-05
 - **Lazy JIT Dead-at-RET EFLAGS Elimination & `acjit-v4` Codegen Optimization (`jit/src/lower.rs`, `jit/src/cache.rs`)**:
   - Verified across the entire `AssassinsCreedIIGame.exe` + `binkw32.dll` binary that zero `CALL` sites read arithmetic EFLAGS after `RET` (Win32/MSVC x86-32 ABI); marked arithmetic EFLAGS dead at `RET` while keeping external tail jumps conservatively flag-preserving.

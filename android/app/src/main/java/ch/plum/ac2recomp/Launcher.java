@@ -35,7 +35,11 @@ final class Launcher {
         void onLanguageChanged(String lang);
         void clearJitCache();
         String jitCacheInfo();
+        String customDriverName();
+        void importVulkanDriver();
+        void removeVulkanDriver();
         void copyLog();
+        void exportLog();
         void quit();
     }
 
@@ -263,8 +267,23 @@ final class Launcher {
         for (int idx = 0; idx < SETTING_KEYS.length; idx++) {
             final String key = SETTING_KEYS[idx];
             final int labelRes = SETTING_LABELS[idx];
-            final String[] vals = SETTING_VALS[idx].split("\\|");
-            final String[] labels = SETTING_VAL_LABELS[idx] == 0 ? LANG_NAMES : S.list(SETTING_VAL_LABELS[idx]);
+            final String customName = key.equals("driver") ? act.customDriverName() : null;
+            final boolean hasCustom = customName != null && !customName.isEmpty();
+            final String[] baseVals = SETTING_VALS[idx].split("\\|");
+            final String[] baseLabels = SETTING_VAL_LABELS[idx] == 0 ? LANG_NAMES : S.list(SETTING_VAL_LABELS[idx]);
+            final String[] vals;
+            final String[] labels;
+            if (key.equals("driver") && hasCustom) {
+                vals = new String[baseVals.length + 1];
+                labels = new String[baseLabels.length + 1];
+                System.arraycopy(baseVals, 0, vals, 0, baseVals.length);
+                System.arraycopy(baseLabels, 0, labels, 0, baseLabels.length);
+                vals[baseVals.length] = "custom";
+                labels[baseLabels.length] = S.f(R.string.set_driver_custom, customName);
+            } else {
+                vals = baseVals;
+                labels = baseLabels;
+            }
             TextView b = (TextView) button("", false, null);
             Runnable refresh = () -> {
                 String cur = get(prefs, key);
@@ -282,6 +301,15 @@ final class Launcher {
             });
             panel.addView(b);
             if (first == null) first = b;
+            if (key.equals("driver")) {
+                panel.addView(button(S.t(R.string.btn_import_driver), false, x -> act.importVulkanDriver()));
+                if (hasCustom) {
+                    panel.addView(button(S.f(R.string.btn_remove_driver, customName), false, x -> {
+                        act.removeVulkanDriver();
+                        showSettings();
+                    }));
+                }
+            }
         }
         if (MainActivity.nativeIsLazyJit()) {
             String info = act.jitCacheInfo();
@@ -291,6 +319,7 @@ final class Launcher {
             panel.addView(button(label, false, x -> { act.clearJitCache(); showSettings(); }));
         }
         panel.addView(button(S.t(R.string.btn_copy_log), false, x -> act.copyLog()));
+        panel.addView(button(S.t(R.string.btn_export_log), false, x -> act.exportLog()));
         TextView note = text(S.t(R.string.settings_note), 12, DIM, false);
         note.setPadding(dp(4), dp(6), dp(4), dp(6));
         panel.addView(note);

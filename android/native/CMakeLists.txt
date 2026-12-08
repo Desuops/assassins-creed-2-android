@@ -37,6 +37,8 @@ target_compile_definitions(ac_d3d9 PRIVATE ${COMMON_DEFS})
 target_compile_options(ac_d3d9 PRIVATE -O3 -march=armv8.1-a -fno-stack-protector -flto=thin -g -w -fno-strict-aliasing -fsigned-char)
 set_property(TARGET ac_d3d9 PROPERTY POSITION_INDEPENDENT_CODE ON)
 
+# Ensure all shared libs (including libadrenotools hooks) use 16 KiB ELF LOAD alignment.
+add_link_options("-Wl,-z,max-page-size=16384")
 set(ADRENO_DIR "")
 if(EXISTS ${AC_ROOT}/third_party/libadrenotools/CMakeLists.txt)
   set(ADRENO_DIR ${AC_ROOT}/third_party/libadrenotools)

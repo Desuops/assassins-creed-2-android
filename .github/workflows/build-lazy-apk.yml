@@ -59,7 +59,7 @@ jobs:
           retention-days: 30
 
       - name: Publish Clean-Room Lazy JIT Release
-        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.publish_release == 'true'
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
