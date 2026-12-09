@@ -31,6 +31,31 @@ extern "C" {
     fn ac_jit_try_host(va: u32, expected_ret: u32, next_va: *mut u32) -> i32;
     fn ac_jit_is_eh_va(va: u32) -> i32;
     fn ac_jit_fatal_unresolved(va: u32, from: u32) -> !;
+    fn tm_machine_held() -> i32;
+    fn tm_machine_unlock();
+    fn tm_machine_lock();
+}
+
+/// Releases the cooperative guest machine lock while Cranelift compiles and persists a
+/// function so high-priority threads (like DARE audio) keep running smoothly during cold JIT.
+struct MachineLockRelease {
+    held: bool,
+}
+impl MachineLockRelease {
+    fn acquire() -> Self {
+        let held = unsafe { tm_machine_held() != 0 };
+        if held {
+            unsafe { tm_machine_unlock(); }
+        }
+        Self { held }
+    }
+}
+impl Drop for MachineLockRelease {
+    fn drop(&mut self) {
+        if self.held {
+            unsafe { tm_machine_lock(); }
+        }
+    }
 }
 
 struct JitEngine {
@@ -83,6 +108,10 @@ impl JitEngine {
             return Some(f);
         }
 
+        // Release the global machine lock BEFORE taking compile_lock (strict lock order:
+        // compile_lock is never taken while holding the machine lock) so DARE audio and
+        // other guest threads are never stalled during Cranelift codegen or disk cache writes.
+        let _ml_release = MachineLockRelease::acquire();
         let _guard = self.compile_lock.lock().unwrap();
         if let Some(f) = table.get(target) {
             return Some(f);

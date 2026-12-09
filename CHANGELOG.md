@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.12-lazy — 2026-12-09
+- **Zero-Crackle DARE Audio & Non-Blocking JIT Compilation (`runtime/src/ac_dsound.c`, `jit/src/lib.rs`, `gfx/d3d9/d3d9_bridge.cpp`, fixes #6, #11)**:
+  - Fixed the `v0.1.11-lazy` audio crackling regression where the streaming underrun counter triggered false cut-outs on normal 25–45 ms frames and snapped back to full volume with no fade-in (`underruns=173/10s`). The underrun guard now triggers only after a full ~90 ms ring-buffer revolution without unlocks (`frames_since_unlock >= count`) and applies a smooth 4 ms linear fade-out **and** 4 ms linear fade-in envelope (`b->env`) to eliminate clicks/pops.
+  - Released the cooperative guest machine lock around Cranelift function compilation and disk-cache appends in `jit/src/lib.rs` (strict lock ordering before `compile_lock`) so DARE's high-priority audio thread and other guest threads keep running smoothly even while compiling thousands of new functions.
+  - Added a low-overhead periodic `tm_machine_yield()` every 64 `DrawIndexedPrimitive` calls in `gfx/d3d9/d3d9_bridge.cpp` so DARE's audio thread can preempt heavy 3D frames mid-frame instead of waiting for `Present()`.
+  - `acjit-v6` cache format unchanged (in-place upgrades from `v0.1.10`/`v0.1.11` keep their warm JIT cache).
+
 ## 0.1.11-lazy — 2026-12-09
 - **DARE Audio Crackling & 90 ms Repeat/Echo Fix (`runtime/src/k32_file.c`, `runtime/src/ac_dsound.c`, `runtime/src/core.c`, `runtime/src/k32_core.c`, addresses #6, #11)**:
   - Released the global machine lock across blocking host `pread`/`read`/`pwrite`/`write` calls in `ReadFile`, `WriteFile`, `ReadFileEx`, and `WriteFileEx` so `DataPC.forge` disk reads no longer starve DARE's audio mixer thread.

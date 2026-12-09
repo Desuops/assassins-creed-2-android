@@ -75,9 +75,10 @@ typedef struct ds_buffer {
     /* notifications */
     uint32_t n_notify, notify_off[MAX_NOTIFY], notify_ev[MAX_NOTIFY];
     uint32_t last_byte;             /* play cursor (bytes) at the previous mix, for crossings */
-    /* streaming underrun guard (prevents 90 ms ring-buffer stutter/echo on JIT/IO spikes) */
+    /* streaming underrun guard (prevents 90 ms ring-buffer stutter/echo on huge stalls without clicks) */
     uint32_t locks_playing;
-    double unread_frames;
+    double frames_since_unlock;
+    float env;                      /* smooth 4 ms fade-out / fade-in gain in [0, 1] */
     int underrun_active;
 } ds_buffer;
 
@@ -159,25 +160,35 @@ static void mix(float *out, uint32_t frames) {
                 else { b->playing = 0; b->pos = 0; break; }
             }
             if (streaming) {
-                if (b->unread_frames <= 0.0) {
-                    if (!b->underrun_active) {
+                /* Only mute if DARE has missed an entire ring-buffer revolution (count frames, ~90 ms),
+                 * preventing stale audio repeats without false cut-outs on normal 20-50 ms frames.
+                 * Smooth 192-frame (~4 ms) linear ramp on both fade-out and fade-in avoids clicks. */
+                double limit = count > 192u ? (double)(count - 192u) : 0.0;
+                int starving = b->frames_since_unlock >= limit;
+                if (starving) {
+                    if (!b->underrun_active && b->frames_since_unlock >= (double)count) {
                         extern volatile uint32_t g_ds_stat_underruns;
                         g_ds_stat_underruns++;
                         b->underrun_active = 1;
                     }
-                    b->pos += step;
-                    continue;
+                    b->env -= (1.0f / 192.0f);
+                    if (b->env < 0.0f) b->env = 0.0f;
+                } else {
+                    b->underrun_active = 0;
+                    if (b->env < 1.0f) {
+                        b->env += (1.0f / 192.0f);
+                        if (b->env > 1.0f) b->env = 1.0f;
+                    }
                 }
-                b->underrun_active = 0;
-                float fade = b->unread_frames < 48.0 ? (float)(b->unread_frames / 48.0) : 1.0f;
-                b->unread_frames -= step;
-                if (b->unread_frames < 0.0) b->unread_frames = 0.0;
-                uint32_t a = (uint32_t)b->pos, c = a + 1 < count ? a + 1 : 0;
-                float fr = (float)(b->pos - a);
-                float l0 = sample_at(d, a, 0, b), l1 = sample_at(d, c, 0, b);
-                float r0 = sample_at(d, a, 1, b), r1 = sample_at(d, c, 1, b);
-                out[2 * f] += (l0 + (l1 - l0) * fr) * gl * fade;
-                out[2 * f + 1] += (r0 + (r1 - r0) * fr) * gr * fade;
+                b->frames_since_unlock += step;
+                if (b->env > 0.0f) {
+                    uint32_t a = (uint32_t)b->pos, c = a + 1 < count ? a + 1 : 0;
+                    float fr = (float)(b->pos - a);
+                    float l0 = sample_at(d, a, 0, b), l1 = sample_at(d, c, 0, b);
+                    float r0 = sample_at(d, a, 1, b), r1 = sample_at(d, c, 1, b);
+                    out[2 * f] += (l0 + (l1 - l0) * fr) * gl * b->env;
+                    out[2 * f + 1] += (r0 + (r1 - r0) * fr) * gr * b->env;
+                }
                 b->pos += step;
             } else {
                 uint32_t a = (uint32_t)b->pos, c = a + 1 < count ? a + 1 : (b->looping ? 0 : a);
@@ -564,7 +575,8 @@ static void b_Play(void) {
     b->last_byte = (uint32_t)b->pos * b->block;
     b->locks_playing = 0;
     b->underrun_active = 0;
-    b->unread_frames = (b->data && b->block) ? (double)(b->data->bytes / b->block) : 0.0;
+    b->frames_since_unlock = 0.0;
+    b->env = 1.0f;
     pthread_mutex_unlock(&g_ds.mu);
     RET(DS_OK, 4);
 }
@@ -609,11 +621,8 @@ static void b_Unlock(void) {
         if (nz) g_ds_stat_nz++;
     }
     if (b && !b->primary && b->data && b->block && (n1 + n2) > 0) {
-        uint32_t max_frames = b->data->bytes / b->block;
-        double added = (double)(n1 + n2) / (double)b->block;
         pthread_mutex_lock(&g_ds.mu);
-        b->unread_frames += added;
-        if (b->unread_frames > (double)max_frames) b->unread_frames = (double)max_frames;
+        b->frames_since_unlock = 0.0;
         pthread_mutex_unlock(&g_ds.mu);
     }
     if (ds_log()) {
