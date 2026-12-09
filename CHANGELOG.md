@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.11-lazy — 2026-12-09
+- **DARE Audio Crackling & 90 ms Repeat/Echo Fix (`runtime/src/k32_file.c`, `runtime/src/ac_dsound.c`, `runtime/src/core.c`, `runtime/src/k32_core.c`, addresses #6, #11)**:
+  - Released the global machine lock across blocking host `pread`/`read`/`pwrite`/`write` calls in `ReadFile`, `WriteFile`, `ReadFileEx`, and `WriteFileEx` so `DataPC.forge` disk reads no longer starve DARE's audio mixer thread.
+  - Added a streaming ring-buffer underrun guard in `ac_dsound.c` (smooth 1 ms fade to silence when DARE misses a deadline during JIT compilation instead of replaying stale 90 ms audio loops, while keeping play cursor and notifications advancing) and logged `underruns=` in the 10-second `DirectSound:` stats line.
+  - Hardened AAudio output with ≥ 40 ms buffer headroom (`max(burst * 4, 1920)` frames clamped to stream capacity), `CONTENT_TYPE_MUSIC`, and automatic fallback from `PERFORMANCE_MODE_LOW_LATENCY` to `PERFORMANCE_MODE_NONE` if AAudio MMAP callbacks stall > 300 ms on Android 15/16/17 Qualcomm devices.
+  - `acjit-v6` cache format unchanged (upgrades from `v0.1.10-lazy` keep their warm JIT cache).
+
 ## 0.1.10-lazy — 2026-12-09
 - **Xiaomi/POCO Phantom Gamepad & TouchPad Menu Controls Fix (`MainActivity.java`, `TouchPad.java`, fixes #6, #7)**:
   - Hardened `isGamepad()` to require real controller buttons (`KEYCODE_BUTTON_A` + `KEYCODE_BUTTON_B`) and reject internal fingerprint/sensor/touchscreen joystick devices (`uinput-fpc`, `fingerprint`, `goodix`, `sensor`, etc.) that previously stole **XInput slot 0** on Xiaomi/POCO devices.

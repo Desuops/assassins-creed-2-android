@@ -75,6 +75,10 @@ typedef struct ds_buffer {
     /* notifications */
     uint32_t n_notify, notify_off[MAX_NOTIFY], notify_ev[MAX_NOTIFY];
     uint32_t last_byte;             /* play cursor (bytes) at the previous mix, for crossings */
+    /* streaming underrun guard (prevents 90 ms ring-buffer stutter/echo on JIT/IO spikes) */
+    uint32_t locks_playing;
+    double unread_frames;
+    int underrun_active;
 } ds_buffer;
 
 static struct {
@@ -147,19 +151,43 @@ static void mix(float *out, uint32_t frames) {
         const uint8_t *d = G2H(b->data->va);
         float gl, gr; gains(b, &gl, &gr);
         double step = (double)b->frequency / MIX_RATE;
+        int streaming = b->looping && b->locks_playing >= 2;
         uint32_t f = 0;
         for (; f < frames; f++) {
             if (b->pos >= count) {
                 if (b->looping) b->pos = fmod(b->pos, (double)count);
                 else { b->playing = 0; b->pos = 0; break; }
             }
-            uint32_t a = (uint32_t)b->pos, c = a + 1 < count ? a + 1 : (b->looping ? 0 : a);
-            float fr = (float)(b->pos - a);
-            float l0 = sample_at(d, a, 0, b), l1 = sample_at(d, c, 0, b);
-            float r0 = sample_at(d, a, 1, b), r1 = sample_at(d, c, 1, b);
-            out[2 * f] += (l0 + (l1 - l0) * fr) * gl;
-            out[2 * f + 1] += (r0 + (r1 - r0) * fr) * gr;
-            b->pos += step;
+            if (streaming) {
+                if (b->unread_frames <= 0.0) {
+                    if (!b->underrun_active) {
+                        extern volatile uint32_t g_ds_stat_underruns;
+                        g_ds_stat_underruns++;
+                        b->underrun_active = 1;
+                    }
+                    b->pos += step;
+                    continue;
+                }
+                b->underrun_active = 0;
+                float fade = b->unread_frames < 48.0 ? (float)(b->unread_frames / 48.0) : 1.0f;
+                b->unread_frames -= step;
+                if (b->unread_frames < 0.0) b->unread_frames = 0.0;
+                uint32_t a = (uint32_t)b->pos, c = a + 1 < count ? a + 1 : 0;
+                float fr = (float)(b->pos - a);
+                float l0 = sample_at(d, a, 0, b), l1 = sample_at(d, c, 0, b);
+                float r0 = sample_at(d, a, 1, b), r1 = sample_at(d, c, 1, b);
+                out[2 * f] += (l0 + (l1 - l0) * fr) * gl * fade;
+                out[2 * f + 1] += (r0 + (r1 - r0) * fr) * gr * fade;
+                b->pos += step;
+            } else {
+                uint32_t a = (uint32_t)b->pos, c = a + 1 < count ? a + 1 : (b->looping ? 0 : a);
+                float fr = (float)(b->pos - a);
+                float l0 = sample_at(d, a, 0, b), l1 = sample_at(d, c, 0, b);
+                float r0 = sample_at(d, a, 1, b), r1 = sample_at(d, c, 1, b);
+                out[2 * f] += (l0 + (l1 - l0) * fr) * gl;
+                out[2 * f + 1] += (r0 + (r1 - r0) * fr) * gr;
+                b->pos += step;
+            }
         }
         /* position notifications: offsets crossed during this mix, and stop */
         if (b->n_notify) {
@@ -185,11 +213,11 @@ static void mix(float *out, uint32_t frames) {
     for (uint32_t i = 0; i < 2 * frames; i++) { float a = fabsf(out[i]); if (a > peak) peak = a; }
     frames_total += frames;
     if (stats && frames_total >= next_report) {
-        extern volatile uint32_t g_ds_stat_locks, g_ds_stat_nz;
-        uint32_t locks = g_ds_stat_locks, nz = g_ds_stat_nz;
-        g_ds_stat_locks = 0; g_ds_stat_nz = 0;
+        extern volatile uint32_t g_ds_stat_locks, g_ds_stat_nz, g_ds_stat_underruns;
+        uint32_t locks = g_ds_stat_locks, nz = g_ds_stat_nz, ur = g_ds_stat_underruns;
+        g_ds_stat_locks = 0; g_ds_stat_nz = 0; g_ds_stat_underruns = 0;
         next_report += MIX_RATE * 10ull;
-        TM_INFO("DirectSound: %d buffers playing, mix peak %.3f (last 10 s, locks=%u, nz=%u)", active, peak, locks, nz);
+        TM_INFO("DirectSound: %d buffers playing, mix peak %.3f (last 10 s, locks=%u, nz=%u, underruns=%u)", active, peak, locks, nz, ur);
         peak = 0;
     }
     for (uint32_t i = 0; i < 2 * frames; i++) { float v = out[i]; out[i] = v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v; }
@@ -214,6 +242,7 @@ void tm_audio_pause(int paused) { g_paused = paused; }
  *     100 ms, so cursors and notifications keep going until output is back. */
 static AAudioStream *g_aa;
 static volatile int g_aa_restart;
+static volatile int g_aa_use_none;
 static volatile uint64_t g_aa_last_cb;
 static uint64_t now_ns(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec; }
 static aaudio_data_callback_result_t aa_cb(AAudioStream *s, void *u, void *data, int32_t frames) {
@@ -228,29 +257,39 @@ static void aa_err(AAudioStream *s, void *u, aaudio_result_t err) {
     TM_WARN("DirectSound: AAudio stream error %d (%s): reopening", err, AAudio_convertResultToText(err));
     g_aa_restart = 1;                                    /* closing here is not allowed: the supervisor does it */
 }
-static int open_output(void) {
+static int open_output_mode(int use_none) {
     AAudioStreamBuilder *bld = NULL; AAudioStream *st = NULL;
     if (AAudio_createStreamBuilder(&bld) != AAUDIO_OK) return 0;
     AAudioStreamBuilder_setDirection(bld, AAUDIO_DIRECTION_OUTPUT);
     AAudioStreamBuilder_setFormat(bld, AAUDIO_FORMAT_PCM_FLOAT);
     AAudioStreamBuilder_setChannelCount(bld, 2);
     AAudioStreamBuilder_setSampleRate(bld, MIX_RATE);
-    AAudioStreamBuilder_setPerformanceMode(bld, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+    AAudioStreamBuilder_setPerformanceMode(bld, use_none ? AAUDIO_PERFORMANCE_MODE_NONE : AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
     AAudioStreamBuilder_setUsage(bld, AAUDIO_USAGE_GAME);
-    AAudioStreamBuilder_setContentType(bld, AAUDIO_CONTENT_TYPE_SONIFICATION);
+    AAudioStreamBuilder_setContentType(bld, AAUDIO_CONTENT_TYPE_MUSIC);
     AAudioStreamBuilder_setDataCallback(bld, aa_cb, NULL);
     AAudioStreamBuilder_setErrorCallback(bld, aa_err, NULL);
     int ok = AAudioStreamBuilder_openStream(bld, &st) == AAUDIO_OK;
     AAudioStreamBuilder_delete(bld);
     if (!ok) return 0;
     int32_t burst = AAudioStream_getFramesPerBurst(st);
-    int32_t want = burst > 0 ? burst * 6 : 1536;
-    if (want < 1536) want = 1536; /* >= 32 ms at 48 kHz to prevent underruns on heavy frames */
+    int32_t cap = AAudioStream_getBufferCapacityInFrames(st);
+    int32_t want = burst > 0 ? burst * 4 : 1920;
+    if (want < 1920) want = 1920;                        /* >= 40 ms headroom against AudioFlinger pulls */
+    if (cap > 0 && want > cap) want = cap;
     AAudioStream_setBufferSizeInFrames(st, want);
     if (AAudioStream_requestStart(st) != AAUDIO_OK) { AAudioStream_close(st); return 0; }
     g_aa = st;
-    TM_INFO("DirectSound: AAudio output %d Hz stereo float (burst %d)", AAudioStream_getSampleRate(st), burst);
+    g_aa_last_cb = now_ns();
+    TM_INFO("DirectSound: AAudio output %d Hz stereo float (mode=%s burst=%d buf=%d)",
+            AAudioStream_getSampleRate(st), use_none ? "NONE" : "LOW_LATENCY", burst,
+            AAudioStream_getBufferSizeInFrames(st));
     return 1;
+}
+static int open_output(void) {
+    if (!g_aa_use_none && open_output_mode(0)) return 1;
+    g_aa_use_none = 1;
+    return open_output_mode(1);
 }
 static void *supervisor_main(void *arg) {
     (void)arg;
@@ -268,9 +307,15 @@ static void *supervisor_main(void *arg) {
             aaudio_stream_state_t st = AAudioStream_getState(g_aa);
             if (st == AAUDIO_STREAM_STATE_DISCONNECTED || st == AAUDIO_STREAM_STATE_CLOSED) g_aa_restart = 1;
         }
-        /* no callback for 100 ms: keep the game's sound clock running ourselves (the callback may
-         * have stamped a time after `now` was taken: that is "just now", not a huge age) */
+        /* no callback for 100 ms: keep the game's sound clock running ourselves; if LOW_LATENCY
+         * MMAP stalls for > 300 ms on Android 15/16/17 Qualcomm, automatically fall back to NONE. */
         uint64_t last = g_aa_last_cb, age = last < now ? now - last : 0;
+        if (!g_paused && g_aa && !g_aa_use_none && age > 300000000ull) {
+            TM_WARN("DirectSound: LOW_LATENCY AAudio stalled %llu ms; falling back to PERFORMANCE_MODE_NONE",
+                    (unsigned long long)(age / 1000000ull));
+            g_aa_use_none = 1;
+            g_aa_restart = 1;
+        }
         if (!g_paused && age > 100000000ull) {
             static uint64_t warned;
             if (now - warned > 10000000000ull) { warned = now; TM_WARN("DirectSound: no audio callback for %llu ms, mixing without output", (unsigned long long)(age / 1000000ull)); }
@@ -451,7 +496,7 @@ static void b_GetCaps(void) {
     wr32(p + 4, b->flags); wr32(p + 8, b->data ? b->data->bytes : 0); wr32(p + 12, 0); wr32(p + 16, 0);
     RET(DS_OK, 2);
 }
-volatile uint32_t g_ds_stat_locks, g_ds_stat_nz;
+volatile uint32_t g_ds_stat_locks, g_ds_stat_nz, g_ds_stat_underruns;
 static void b_GetCurrentPosition(void) {
     ds_buffer *b = buf_of(ARG(0));
     if (b->primary || !b->data) { if (ARG(1)) wr32(ARG(1), 0); if (ARG(2)) wr32(ARG(2), 0); RET(DS_OK, 3); }
@@ -502,6 +547,9 @@ static void b_Lock(void) {
     if (off >= bytes || len > bytes || !len) RET(DSERR_INVALIDPARAM, 8);
     uint32_t first = len < bytes - off ? len : bytes - off, second = len - first;
     g_ds_stat_locks++;
+    pthread_mutex_lock(&g_ds.mu);
+    if (b->playing && b->looping && b->locks_playing < 0xFFFFFFFFu) b->locks_playing++;
+    pthread_mutex_unlock(&g_ds.mu);
     if (ds_log()) { static int n; if (n++ < 40) TM_INFO("DirectSound: Lock %08X off %u len %u flags %X (play %u)", ARG(0), off, len, flags, (uint32_t)b->pos * b->block); }
     wr32(p1, b->data->va + off); wr32(n1, first);
     if (p2) wr32(p2, second ? b->data->va : 0);
@@ -514,6 +562,9 @@ static void b_Play(void) {
     pthread_mutex_lock(&g_ds.mu);
     b->looping = (ARG(3) & DSBPLAY_LOOPING) != 0; b->playing = 1;
     b->last_byte = (uint32_t)b->pos * b->block;
+    b->locks_playing = 0;
+    b->underrun_active = 0;
+    b->unread_frames = (b->data && b->block) ? (double)(b->data->bytes / b->block) : 0.0;
     pthread_mutex_unlock(&g_ds.mu);
     RET(DS_OK, 4);
 }
@@ -550,11 +601,20 @@ static void b_SetFrequency(void) {
 }
 static void b_Stop(void) { ds_buffer *b = buf_of(ARG(0)); pthread_mutex_lock(&g_ds.mu); b->playing = 0; pthread_mutex_unlock(&g_ds.mu); RET(DS_OK, 1); }
 static void b_Unlock(void) {
-    uint32_t p1 = ARG(1), n1 = ARG(2);
+    ds_buffer *b = buf_of(ARG(0));
+    uint32_t p1 = ARG(1), n1 = ARG(2), n2 = ARG(4);
     if (p1 && n1) {
         uint32_t step = n1 > 2048 ? (n1 / 64u) : 1u, nz = 0;
         for (uint32_t i = 0; i < n1; i += step) if (rd8(p1 + i) != 0) { nz = 1; break; }
         if (nz) g_ds_stat_nz++;
+    }
+    if (b && !b->primary && b->data && b->block && (n1 + n2) > 0) {
+        uint32_t max_frames = b->data->bytes / b->block;
+        double added = (double)(n1 + n2) / (double)b->block;
+        pthread_mutex_lock(&g_ds.mu);
+        b->unread_frames += added;
+        if (b->unread_frames > (double)max_frames) b->unread_frames = (double)max_frames;
+        pthread_mutex_unlock(&g_ds.mu);
     }
     if (ds_log()) {
         static int n; uint32_t nz = 0;
