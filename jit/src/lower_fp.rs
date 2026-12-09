@@ -624,9 +624,13 @@ impl<'a, 'b> Lowerer<'a, 'b> {
     }
 
     fn call_mmx_or_sse(&mut self, helper: HelperId, tag: u32, ea: Value, sync_gpr: Option<usize>, read_gpr: Option<usize>) {
+        let op = tag & 0xFF;
         let touch_xmm = helper == HelperId::SseOp
-            || (tag & 0xFF) == MMX_MOVDQ2Q
-            || (tag & 0xFF) == MMX_MOVQ2DQ;
+            || op == MMX_MOVDQ2Q
+            || op == MMX_MOVQ2DQ
+            || op == MMX_CVTPI2PS
+            || op == MMX_CVTPS2PI
+            || op == MMX_CVTTPS2PI;
         if touch_xmm {
             self.flush_xmms_to_cpu();
         }

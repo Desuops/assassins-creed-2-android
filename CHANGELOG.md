@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.10-lazy — 2026-12-09
+- **Xiaomi/POCO Phantom Gamepad & TouchPad Menu Controls Fix (`MainActivity.java`, `TouchPad.java`, fixes #6, #7)**:
+  - Hardened `isGamepad()` to require real controller buttons (`KEYCODE_BUTTON_A` + `KEYCODE_BUTTON_B`) and reject internal fingerprint/sensor/touchscreen joystick devices (`uinput-fpc`, `fingerprint`, `goodix`, `sensor`, etc.) that previously stole **XInput slot 0** on Xiaomi/POCO devices.
+  - Ensured `TouchPad` always receives **XInput slot 0** when active (even when forced `Always` in settings), and added short-tap menu click passthrough in `TouchPad.java` so tapping menu items works alongside on-screen gamepad buttons.
+- **In-Game DARE Audio Silence Fix (`jit/src/lower_fp.rs`, `jit/src/cache.rs`, `runtime/src/ac_dsound.c`, fixes #11)**:
+  - Fixed `call_mmx_or_sse()` in the `v0.1.7+` XMM-SSA JIT (`acjit-v6` cache bump) to flush/reload XMM registers around `CVTPI2PS`, `CVTPS2PI`, and `CVTTPS2PI` (which previously read uninitialized `cpu.c_xmm[]` zeros instead of live SSA floats).
+  - Restored DirectSound's write-cursor lead in `b_GetCurrentPosition()` / `b_Lock()` from `20 ms` back to `10 ms` (matching `v0.1.6` & Windows DirectSound/DARE expectations while keeping the larger ≥ 32 ms AAudio output buffer), and added lock/non-zero counters to the 10-second `DirectSound:` stats line.
+
 ## 0.1.9-lazy — 2026-12-08
 - **Boot Stall & `Loading` Thread Starvation Fix (`jit/src/lower.rs`, `runtime/src/core.c`, `runtime/src/k32_core.c`, fixes #13, #14)**:
   - Lowered x86 `PAUSE` to a cooperative `tm_machine_yield()` instead of a no-op and reduced the Lazy JIT back-edge yield interval from `65,536` to `4,096` (`0xFFF`) backward branches so spinning guest threads immediately hand off the global machine lock.

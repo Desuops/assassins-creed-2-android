@@ -165,6 +165,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             int[] st = pad[slot];
             st[0] = buttons; st[1] = 0; st[2] = lt; st[3] = rt; st[4] = lx; st[5] = ly; st[6] = rx; st[7] = ry;
             sendPad(slot);
+        }, (nx, ny) -> {
+            if (!started) return;
+            touchX = nx; touchY = ny;
+            ui.removeCallbacks(touchPress); ui.removeCallbacks(touchRelease);
+            touchDown = false; touchUpPending = true;
+            nativeMouse(nx, ny, 0, 0);
+            ui.postDelayed(touchPress, 50);
         });
         touchPad.setVisibility(View.GONE);
         frame.addView(touchPad, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -884,8 +891,31 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
     static boolean isGamepad(InputDevice d) {
         if (d == null || d.isVirtual()) return false;
+        String name = d.getName();
+        if (name != null) {
+            String low = name.toLowerCase(java.util.Locale.ROOT);
+            if (low.contains("fingerprint") || low.contains("uinput-fpc") || low.contains("goodix")
+                    || low.contains("focaltech") || low.contains("silead") || low.contains("touchscreen")
+                    || low.contains("fts_ts") || low.contains("sensor") || low.contains("accel")
+                    || low.contains("gyro") || low.contains("qpnp") || low.contains("gpio-keys")
+                    || low.contains("headset") || low.contains("earphone")) {
+                return false;
+            }
+        }
         int src = d.getSources();
-        return (src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD || (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+        boolean hasGamepadSrc = (src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD;
+        boolean hasJoystickSrc = (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+        if (!hasGamepadSrc && !hasJoystickSrc) return false;
+        // Require real gamepad face buttons (A + B) so Xiaomi/POCO phantom joystick sensors
+        // never masquerade as a controller or steal XInput slot 0 (#6, #7).
+        boolean[] keys = d.hasKeys(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B);
+        if (keys == null || keys.length < 2 || !keys[0] || !keys[1]) return false;
+        if (!hasGamepadSrc) {
+            boolean hasStick = d.getMotionRange(MotionEvent.AXIS_X, InputDevice.SOURCE_JOYSTICK) != null
+                    && d.getMotionRange(MotionEvent.AXIS_Y, InputDevice.SOURCE_JOYSTICK) != null;
+            if (!hasStick) return false;
+        }
+        return true;
     }
     /** The XInput slot of an input device (creating one if asked and a slot is free), or -1. */
     int slotFor(int device, boolean create) {
@@ -929,6 +959,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         boolean show = started && (mode.equals("on") || (mode.equals("auto") && !anyGamepad()));
         if (show && touchPad.getVisibility() != View.VISIBLE) {
             touchPad.setVisibility(View.VISIBLE);
+            // AC2 reads XInput slot 0 exclusively: ensure TOUCH_DEVICE owns slot 0 when shown
+            // (moving any existing device in slot 0 to a free slot when user forces touch="on").
+            if (slotDevice[0] != NO_DEVICE && slotDevice[0] != TOUCH_DEVICE) {
+                int prev = slotDevice[0];
+                slotDevice[0] = NO_DEVICE;
+                java.util.Arrays.fill(pad[0], 0);
+                int moved = slotFor(prev, true);
+                if (moved > 0) sendPad(moved);
+            }
             int slot = slotFor(TOUCH_DEVICE, true);
             if (slot >= 0) sendPad(slot);
         } else if (!show && touchPad.getVisibility() == View.VISIBLE) {

@@ -185,8 +185,11 @@ static void mix(float *out, uint32_t frames) {
     for (uint32_t i = 0; i < 2 * frames; i++) { float a = fabsf(out[i]); if (a > peak) peak = a; }
     frames_total += frames;
     if (stats && frames_total >= next_report) {
+        extern volatile uint32_t g_ds_stat_locks, g_ds_stat_nz;
+        uint32_t locks = g_ds_stat_locks, nz = g_ds_stat_nz;
+        g_ds_stat_locks = 0; g_ds_stat_nz = 0;
         next_report += MIX_RATE * 10ull;
-        TM_INFO("DirectSound: %d buffers playing, mix peak %.3f (last 10 s)", active, peak);
+        TM_INFO("DirectSound: %d buffers playing, mix peak %.3f (last 10 s, locks=%u, nz=%u)", active, peak, locks, nz);
         peak = 0;
     }
     for (uint32_t i = 0; i < 2 * frames; i++) { float v = out[i]; out[i] = v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v; }
@@ -448,12 +451,13 @@ static void b_GetCaps(void) {
     wr32(p + 4, b->flags); wr32(p + 8, b->data ? b->data->bytes : 0); wr32(p + 12, 0); wr32(p + 16, 0);
     RET(DS_OK, 2);
 }
+volatile uint32_t g_ds_stat_locks, g_ds_stat_nz;
 static void b_GetCurrentPosition(void) {
     ds_buffer *b = buf_of(ARG(0));
     if (b->primary || !b->data) { if (ARG(1)) wr32(ARG(1), 0); if (ARG(2)) wr32(ARG(2), 0); RET(DS_OK, 3); }
     pthread_mutex_lock(&g_ds.mu);
     uint32_t play = (uint32_t)b->pos * b->block, bytes = b->data->bytes;
-    uint32_t ahead = (b->frequency / 50u) * b->block;                     /* write cursor ~20 ms ahead */
+    uint32_t ahead = (b->frequency / 100u) * b->block;                    /* write cursor ~10 ms ahead (matches Win32/DARE) */
     if (ahead >= bytes / 2u) ahead = (bytes / 4u) - ((bytes / 4u) % b->block);
     pthread_mutex_unlock(&g_ds.mu);
     if (play >= bytes) play = 0;
@@ -489,7 +493,7 @@ static void b_Lock(void) {
     uint32_t bytes = b->data->bytes;
     if (flags & DSBLOCK_FROMWRITECURSOR) {
         pthread_mutex_lock(&g_ds.mu);
-        uint32_t ahead = (b->frequency / 50u) * b->block;
+        uint32_t ahead = (b->frequency / 100u) * b->block;
         if (ahead >= bytes / 2u) ahead = (bytes / 4u) - ((bytes / 4u) % b->block);
         off = ((uint32_t)b->pos * b->block + ahead) % bytes;
         pthread_mutex_unlock(&g_ds.mu);
@@ -497,6 +501,7 @@ static void b_Lock(void) {
     if (flags & DSBLOCK_ENTIREBUFFER) { off = 0; len = bytes; }
     if (off >= bytes || len > bytes || !len) RET(DSERR_INVALIDPARAM, 8);
     uint32_t first = len < bytes - off ? len : bytes - off, second = len - first;
+    g_ds_stat_locks++;
     if (ds_log()) { static int n; if (n++ < 40) TM_INFO("DirectSound: Lock %08X off %u len %u flags %X (play %u)", ARG(0), off, len, flags, (uint32_t)b->pos * b->block); }
     wr32(p1, b->data->va + off); wr32(n1, first);
     if (p2) wr32(p2, second ? b->data->va : 0);
@@ -545,8 +550,14 @@ static void b_SetFrequency(void) {
 }
 static void b_Stop(void) { ds_buffer *b = buf_of(ARG(0)); pthread_mutex_lock(&g_ds.mu); b->playing = 0; pthread_mutex_unlock(&g_ds.mu); RET(DS_OK, 1); }
 static void b_Unlock(void) {
+    uint32_t p1 = ARG(1), n1 = ARG(2);
+    if (p1 && n1) {
+        uint32_t step = n1 > 2048 ? (n1 / 64u) : 1u, nz = 0;
+        for (uint32_t i = 0; i < n1; i += step) if (rd8(p1 + i) != 0) { nz = 1; break; }
+        if (nz) g_ds_stat_nz++;
+    }
     if (ds_log()) {
-        static int n; uint32_t p1 = ARG(1), n1 = ARG(2), nz = 0;
+        static int n; uint32_t nz = 0;
         for (uint32_t i = 0; i < n1 && i < 65536; i++) nz += rd8(p1 + i) != 0;
         if (n++ < 40) TM_INFO("DirectSound: Unlock %08X %u bytes, %u non-zero", ARG(0), n1, nz);
     }
