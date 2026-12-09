@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.13-lazy — 2026-12-10
+- **Critical `v0.1.12-lazy` W^X Crash Fix (`jit/src/lib.rs`, fixes #11):**
+  - Fixed the `signal 11` crash on thread `4116` around Desmond's video introduced in `v0.1.12-lazy`: `WxArena::emit()` temporarily switches its 4 KB code page `PROT_READ|PROT_EXEC → PROT_READ|PROT_WRITE → PROT_READ|PROT_EXEC` and must run while holding `tm_machine_lock()`. Cranelift decoding, compilation, and disk-cache writes remain lock-free, while `tm_machine_lock()` is now re-acquired before `arena.emit()`.
+- **DARE Audio Priority & Stable AAudio Output (`runtime/src/ac_dsound.c`, `runtime/src/thread.c`, `runtime/src/core.c`, fixes #6, #11):**
+  - Auto-boosted guest threads calling DirectSound (`b_Lock` / `b_GetCurrentPosition`) to `THREAD_PRIORITY_TIME_CRITICAL` (`15`) and exempted them from machine-lock anti-starvation demotion so DARE stays fed at full rate even on 30 fps frames.
+  - Switched AAudio default to `AAUDIO_PERFORMANCE_MODE_NONE` with ≥ 50 ms (`2400` frames) buffer headroom (eliminating 4 ms `LOW_LATENCY` MMAP crackling on Android 15–17 Snapdragon 8 Elite) and raised DirectSound write-cursor lead to 15 ms.
+  - `acjit-v6` cache format unchanged (in-place upgrades keep the warm JIT cache).
+
 ## 0.1.12-lazy — 2026-12-09
 - **Zero-Crackle DARE Audio & Non-Blocking JIT Compilation (`runtime/src/ac_dsound.c`, `jit/src/lib.rs`, `gfx/d3d9/d3d9_bridge.cpp`, fixes #6, #11)**:
   - Fixed the `v0.1.11-lazy` audio crackling regression where the streaming underrun counter triggered false cut-outs on normal 25–45 ms frames and snapped back to full volume with no fade-in (`underruns=173/10s`). The underrun guard now triggers only after a full ~90 ms ring-buffer revolution without unlocks (`frames_since_unlock >= count`) and applies a smooth 4 ms linear fade-out **and** 4 ms linear fade-in envelope (`b->env`) to eliminate clicks/pops.

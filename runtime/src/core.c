@@ -663,16 +663,19 @@ void tm_machine_unlock(void) {
     if (w) {                                      /* stays held: it now belongs to w */
         /* Anti-starvation aging: if a queued lower-priority waiter (such as the
          * Loading thread streaming 32 KB DataPC.forge chunks) has been bypassed
-         * by >= 4 grants, promote the oldest waiting thread ahead of g_mach_head. */
+         * by >= 4 grants, promote the oldest waiting thread ahead of g_mach_head,
+         * EXCEPT never preempt a TIME_CRITICAL audio thread (priority >= 15). */
         tm_waiter *pick = w, *pick_prev = NULL;
-        tm_waiter *prev = w, *cur = w->next;
-        while (cur) {
-            if ((g_mach_grants - cur->enqueue_grant) >= 4u && cur->enqueue_grant < pick->enqueue_grant) {
-                pick = cur;
-                pick_prev = prev;
+        if (w->priority < 15) {
+            tm_waiter *prev = w, *cur = w->next;
+            while (cur) {
+                if ((g_mach_grants - cur->enqueue_grant) >= 4u && cur->enqueue_grant < pick->enqueue_grant) {
+                    pick = cur;
+                    pick_prev = prev;
+                }
+                prev = cur;
+                cur = cur->next;
             }
-            prev = cur;
-            cur = cur->next;
         }
         if (pick_prev) {
             pick_prev->next = pick->next;

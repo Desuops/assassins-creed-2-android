@@ -285,22 +285,25 @@ static int open_output_mode(int use_none) {
     if (!ok) return 0;
     int32_t burst = AAudioStream_getFramesPerBurst(st);
     int32_t cap = AAudioStream_getBufferCapacityInFrames(st);
-    int32_t want = burst > 0 ? burst * 4 : 1920;
-    if (want < 1920) want = 1920;                        /* >= 40 ms headroom against AudioFlinger pulls */
+    int32_t want = burst > 0 ? burst * 4 : 2400;
+    if (want < 2400) want = 2400;                        /* >= 50 ms headroom against AudioFlinger pulls */
     if (cap > 0 && want > cap) want = cap;
     AAudioStream_setBufferSizeInFrames(st, want);
     if (AAudioStream_requestStart(st) != AAUDIO_OK) { AAudioStream_close(st); return 0; }
     g_aa = st;
     g_aa_last_cb = now_ns();
-    TM_INFO("DirectSound: AAudio output %d Hz stereo float (mode=%s burst=%d buf=%d)",
+    TM_INFO("DirectSound: AAudio output %d Hz stereo float (mode=%s burst=%d buf=%d cap=%d)",
             AAudioStream_getSampleRate(st), use_none ? "NONE" : "LOW_LATENCY", burst,
-            AAudioStream_getBufferSizeInFrames(st));
+            AAudioStream_getBufferSizeInFrames(st), cap);
     return 1;
 }
 static int open_output(void) {
-    if (!g_aa_use_none && open_output_mode(0)) return 1;
+    /* Use PERFORMANCE_MODE_NONE (normal AudioFlinger mixer, >= 50 ms buffer) by default:
+     * LOW_LATENCY MMAP (4 ms burst, 32 ms cap) crackles under CPU load on Android 15-17
+     * Qualcomm devices even with zero DirectSound underruns (#6, #11). */
     g_aa_use_none = 1;
-    return open_output_mode(1);
+    if (open_output_mode(1)) return 1;
+    return open_output_mode(0);
 }
 static void *supervisor_main(void *arg) {
     (void)arg;
@@ -507,13 +510,15 @@ static void b_GetCaps(void) {
     wr32(p + 4, b->flags); wr32(p + 8, b->data ? b->data->bytes : 0); wr32(p + 12, 0); wr32(p + 16, 0);
     RET(DS_OK, 2);
 }
+extern void tm_boost_self_priority(int prio);
 volatile uint32_t g_ds_stat_locks, g_ds_stat_nz, g_ds_stat_underruns;
 static void b_GetCurrentPosition(void) {
+    tm_boost_self_priority(15); /* THREAD_PRIORITY_TIME_CRITICAL so DARE audio never starves */
     ds_buffer *b = buf_of(ARG(0));
     if (b->primary || !b->data) { if (ARG(1)) wr32(ARG(1), 0); if (ARG(2)) wr32(ARG(2), 0); RET(DS_OK, 3); }
     pthread_mutex_lock(&g_ds.mu);
     uint32_t play = (uint32_t)b->pos * b->block, bytes = b->data->bytes;
-    uint32_t ahead = (b->frequency / 100u) * b->block;                    /* write cursor ~10 ms ahead (matches Win32/DARE) */
+    uint32_t ahead = ((b->frequency * 15u) / 1000u) * b->block;           /* write cursor ~15 ms ahead */
     if (ahead >= bytes / 2u) ahead = (bytes / 4u) - ((bytes / 4u) % b->block);
     pthread_mutex_unlock(&g_ds.mu);
     if (play >= bytes) play = 0;
@@ -543,13 +548,14 @@ static void b_GetStatus(void) {
 }
 static void b_Initialize(void) { RET(DSERR_INVALIDCALL, 3); }   /* "already initialised" */
 static void b_Lock(void) {
+    tm_boost_self_priority(15); /* THREAD_PRIORITY_TIME_CRITICAL so DARE audio never starves */
     ds_buffer *b = buf_of(ARG(0));
     uint32_t off = ARG(1), len = ARG(2), p1 = ARG(3), n1 = ARG(4), p2 = ARG(5), n2 = ARG(6), flags = ARG(7);
     if (b->primary || !b->data || !p1 || !n1) RET(DSERR_INVALIDPARAM, 8);
     uint32_t bytes = b->data->bytes;
     if (flags & DSBLOCK_FROMWRITECURSOR) {
         pthread_mutex_lock(&g_ds.mu);
-        uint32_t ahead = (b->frequency / 100u) * b->block;
+        uint32_t ahead = ((b->frequency * 15u) / 1000u) * b->block;
         if (ahead >= bytes / 2u) ahead = (bytes / 4u) - ((bytes / 4u) % b->block);
         off = ((uint32_t)b->pos * b->block + ahead) % bytes;
         pthread_mutex_unlock(&g_ds.mu);
