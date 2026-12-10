@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.14-lazy — 2026-12-10
+- **AAudio LOW_LATENCY Callback Restoration (`runtime/src/ac_dsound.c`, fixes #6 regression from `v0.1.13-lazy`):**
+  - Restored `AAUDIO_PERFORMANCE_MODE_LOW_LATENCY` as the default AAudio mode (`4 ms` / `192`-frame bursts instead of `PERFORMANCE_MODE_NONE`'s `80 ms` / `3844`-frame bursts on Android 17, which drained nearly the entire 90 ms DARE ring buffer per callback and caused 32–62 underruns/10s and repeated audio).
+  - Kept the `v0.1.13-lazy` DARE `TIME_CRITICAL` (`priority 15`) auto-boost + machine-lock fairness protection, 15 ms write-cursor lead, and `WxArena::emit()` W^X crash fix.
+  - Capped fallback `PERFORMANCE_MODE_NONE` callbacks to `480` frames (`10 ms`) via `AAudioStreamBuilder_setFramesPerDataCallback()` so fallback never pulls 80 ms chunks.
+  - `acjit-v6` cache format unchanged (in-place upgrades keep the warm JIT cache).
+
 ## 0.1.13-lazy — 2026-12-10
 - **Critical `v0.1.12-lazy` W^X Crash Fix (`jit/src/lib.rs`, fixes #11):**
   - Fixed the `signal 11` crash on thread `4116` around Desmond's video introduced in `v0.1.12-lazy`: `WxArena::emit()` temporarily switches its 4 KB code page `PROT_READ|PROT_EXEC → PROT_READ|PROT_WRITE → PROT_READ|PROT_EXEC` and must run while holding `tm_machine_lock()`. Cranelift decoding, compilation, and disk-cache writes remain lock-free, while `tm_machine_lock()` is now re-acquired before `arena.emit()`.

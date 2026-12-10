@@ -276,6 +276,7 @@ static int open_output_mode(int use_none) {
     AAudioStreamBuilder_setChannelCount(bld, 2);
     AAudioStreamBuilder_setSampleRate(bld, MIX_RATE);
     AAudioStreamBuilder_setPerformanceMode(bld, use_none ? AAUDIO_PERFORMANCE_MODE_NONE : AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+    if (use_none) AAudioStreamBuilder_setFramesPerDataCallback(bld, 480); /* 10 ms callbacks: never pull 80 ms bursts from DARE's 90 ms ring */
     AAudioStreamBuilder_setUsage(bld, AAUDIO_USAGE_GAME);
     AAudioStreamBuilder_setContentType(bld, AAUDIO_CONTENT_TYPE_MUSIC);
     AAudioStreamBuilder_setDataCallback(bld, aa_cb, NULL);
@@ -285,8 +286,8 @@ static int open_output_mode(int use_none) {
     if (!ok) return 0;
     int32_t burst = AAudioStream_getFramesPerBurst(st);
     int32_t cap = AAudioStream_getBufferCapacityInFrames(st);
-    int32_t want = burst > 0 ? burst * 4 : 2400;
-    if (want < 2400) want = 2400;                        /* >= 50 ms headroom against AudioFlinger pulls */
+    int32_t want = burst > 0 ? burst * 8 : 2400;
+    if (want < 2400) want = 2400;                        /* up to 50 ms headroom (clamped to cap) */
     if (cap > 0 && want > cap) want = cap;
     AAudioStream_setBufferSizeInFrames(st, want);
     if (AAudioStream_requestStart(st) != AAUDIO_OK) { AAudioStream_close(st); return 0; }
@@ -298,12 +299,13 @@ static int open_output_mode(int use_none) {
     return 1;
 }
 static int open_output(void) {
-    /* Use PERFORMANCE_MODE_NONE (normal AudioFlinger mixer, >= 50 ms buffer) by default:
-     * LOW_LATENCY MMAP (4 ms burst, 32 ms cap) crackles under CPU load on Android 15-17
-     * Qualcomm devices even with zero DirectSound underruns (#6, #11). */
+    /* Prefer LOW_LATENCY (4 ms bursts = 192 frames) so callbacks stay small relative to
+     * DARE's 90 ms ring buffer (mode=NONE on Android 17 gives 80 ms / 3844-frame bursts
+     * that drain almost the entire ring per callback -> heavy underruns/echoes, #6). */
+    g_aa_use_none = 0;
+    if (open_output_mode(0)) return 1;
     g_aa_use_none = 1;
-    if (open_output_mode(1)) return 1;
-    return open_output_mode(0);
+    return open_output_mode(1);
 }
 static void *supervisor_main(void *arg) {
     (void)arg;
