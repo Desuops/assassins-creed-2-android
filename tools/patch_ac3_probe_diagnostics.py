@@ -351,6 +351,82 @@ replace_once(
     "};\n",
     "bool has_original_texture2d_desc = false;",
 )
+
+misc = "runtime/src/misc.c"
+replace_variant_once(
+    misc,
+    (
+        "static void shim_UPLAY_ACH_GetAchievements(void) {\n"
+        "    if (ARG(2)) wr32(ARG(2), 0);\n"
+        "    if (ARG(3)) { wr32(ARG(3), 0); wr32(ARG(3) + 4, 0); }\n"
+        "    TM_INFO(\"UPLAY_ACH_GetAchievements(filter=%d, account=%08X, list=%08X, overlapped=%08X) -> empty list\",\n"
+        "            (int32_t)ARG(0), ARG(1), ARG(2), ARG(3));\n"
+        "    RETC(1);\n"
+        "}\n"
+        "static void shim_UPLAY_ACH_EarnAchievement(void) {\n"
+        "    if (ARG(1)) { wr32(ARG(1), 0); wr32(ARG(1) + 4, 0); }\n"
+        "    TM_INFO(\"UPLAY_ACH_EarnAchievement(id=%d) -> complete\", (int32_t)ARG(0));\n"
+        "    RETC(1);\n"
+        "}\n",
+        "static void shim_UPLAY_ACH_GetAchievements(void) {\n"
+        "    TM_INFO(\"UPLAY_ACH_GetAchievements(filter=%d, account=%08X) -> offline success\",\n"
+        "            (int32_t)ARG(0), ARG(1));\n"
+        "    RETC(1);\n"
+        "}\n"
+        "static void shim_UPLAY_ACH_EarnAchievement(void) {\n"
+        "    uint32_t overlapped_out = ARG(1);\n"
+        "    if (overlapped_out) wr32(overlapped_out, 0);\n"
+        "    TM_INFO(\"UPLAY_ACH_EarnAchievement(id=%d, overlapped_out=%08X) -> complete\",\n"
+        "            (int32_t)ARG(0), overlapped_out);\n"
+        "    RETC(1);\n"
+        "}\n",
+    ),
+    "static uint32_t uplay_empty_achievement_list;\n"
+    "static void shim_UPLAY_ACH_GetAchievements(void) {\n"
+    "    uint32_t list_out = ARG(2);\n"
+    "    if (!list_out || !tm_mem_readable(list_out, 4)) {\n"
+    "        TM_ERR(\"UPLAY_ACH_GetAchievements: invalid list output %08X\", list_out);\n"
+    "        RETC(0);\n"
+    "    }\n"
+    "    if (!uplay_empty_achievement_list) {\n"
+    "        uplay_empty_achievement_list = tm_galloc(8);\n"
+    "        if (uplay_empty_achievement_list) {\n"
+    "            wr32(uplay_empty_achievement_list, 0);\n"
+    "            wr32(uplay_empty_achievement_list + 4, 0);\n"
+    "        }\n"
+    "    }\n"
+    "    if (!uplay_empty_achievement_list) {\n"
+    "        TM_ERR(\"UPLAY_ACH_GetAchievements: empty-list allocation failed\");\n"
+    "        RETC(0);\n"
+    "    }\n"
+    "    wr32(list_out, uplay_empty_achievement_list);\n"
+    "    if (ARG(3)) { wr32(ARG(3), 0); wr32(ARG(3) + 4, 0); }\n"
+    "    TM_INFO(\"UPLAY_ACH_GetAchievements(filter=%d, account=%08X, list_out=%08X, list=%08X, overlapped=%08X) -> empty list\",\n"
+    "            (int32_t)ARG(0), ARG(1), list_out, uplay_empty_achievement_list, ARG(3));\n"
+    "    RETC(1);\n"
+    "}\n"
+    "static void shim_UPLAY_ACH_EarnAchievement(void) {\n"
+    "    if (ARG(1)) { wr32(ARG(1), 0); wr32(ARG(1) + 4, 0); }\n"
+    "    TM_INFO(\"UPLAY_ACH_EarnAchievement(id=%d) -> complete\", (int32_t)ARG(0));\n"
+    "    RETC(1);\n"
+    "}\n",
+    "static uint32_t uplay_empty_achievement_list;",
+)
+replace_once(
+    misc,
+    "    TM_INFO(\"UPLAY_ACH_GetAchievements(filter=%d, account=%08X, list=%08X, overlapped=%08X) -> empty list\",\n"
+    "            (int32_t)ARG(0), ARG(1), list_out, ARG(3));\n",
+    "    TM_INFO(\"UPLAY_ACH_GetAchievements(filter=%d, account=%08X, list_out=%08X, list=%08X, overlapped=%08X) -> empty list\",\n"
+    "            (int32_t)ARG(0), ARG(1), list_out, uplay_empty_achievement_list, ARG(3));\n",
+    "list_out=%08X, list=%08X",
+)
+replace_once(
+    misc,
+    "    if (!list_out || !tm_mem_readable(list_out, 4)) {\n",
+    "    if (!list_out) {\n",
+    "if (!list_out) {\n        TM_ERR(\"UPLAY_ACH_GetAchievements",
+)
+
 replace_once(
     bridge,
     "std::map<PrivateDataKey, PrivateDataValue> g_device_private_data;\n",

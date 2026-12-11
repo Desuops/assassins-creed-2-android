@@ -108,6 +108,8 @@ clipboard copying is blocked above 512 KiB to avoid hanging Android's System UI.
 If native texture creation fails for BC1/BC2/BC3, the recovered D3D11 bridge now decodes uploaded
 subresources to RGBA8 and translates shader-resource-view formats while preserving the guest
 texture descriptor. This fallback uses more GPU memory and needs device testing.
+The offline Uplay `UPLAY_ACH_GetAchievements` shim now returns a valid empty-list structure instead
+of reporting success with a null list, matching the behavior expected by the observed AC3 call path.
 
 ## License
 
