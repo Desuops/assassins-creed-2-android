@@ -70,6 +70,34 @@ device verification status.
 
 Result: `out/AssassinsCreed2-Android-<version>-lazy.apk` or `out/AssassinsCreed2-Android-<version>.apk`.
 
+### Recovered AC3 diagnostic build
+
+The recovered AC3 snapshot recognizes `AC3SP.exe` and can run a generic x86 diagnostic probe;
+it is not a playable AC3 port. Build it from the recovered source ZIP with:
+
+```sh
+./build.sh --ac3-probe "/path/to/assassins-creed-2-android-main.zip"
+```
+
+In the original recovery Codespace, the ZIP has already been extracted, so `./build.sh --ac3-probe`
+uses that local snapshot. The build does not package game files. It writes
+`out/AssassinsCreed3-Android-<version>-diagnostic.apk`; install it, import your own AC3 files, and
+use its diagnostics controls for device testing. Full game data is needed for gameplay, not to
+build this diagnostic APK. It uses a separate `ch.plum.ac3probe` Android package and is labeled
+as an AC3 diagnostic probe so it can be installed alongside the AC2 app. Its DXVK D3D11 path now
+uses the Vulkan features actually reported by the device for optional capabilities, and logs
+capability details if no requested D3D11 feature level is available. The diagnostics action
+includes the current and previous session snapshots plus Android's recorded process-exit reason
+and available native trace. Native crash context also records the last guest x86 instruction VA
+reached by the lazy JIT, alongside the host PC and guest registers. Periodic snapshots remain the
+fallback for force-stops and other terminations Android does not allow the app to intercept. The
+recovered bridge also exposes `IDXGIDevice1` and accepts it in `IDXGIFactory::CreateSwapChain`,
+addressing the null-device path identified in the latest crash log. Its build now fetches a
+checksum-pinned vkd3d 1.4 source archive and builds the HLSL-to-DXBC compiler used by the observed
+`D3DCompile` `VSMain`/`vs_4_0` call, including a guest-visible `ID3DBlob`. Macro/include callbacks
+and nonzero compiler flags are explicitly reported as unsupported rather than treated as success;
+the actual AC3 shader path still needs device testing.
+
 ## License
 
 Own code, tools and runtime in this repository are MIT-licensed (`LICENSE`). Third-party dependencies
