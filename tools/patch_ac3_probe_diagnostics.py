@@ -337,6 +337,22 @@ replace_once(
 bridge = "gfx/d3d11/d3d11_bridge.cpp"
 replace_once(
     bridge,
+    "#include <vector>\n",
+    "#include <vector>\n"
+    "#include \"../d3d9/dxt_decode.h\"\n",
+    '#include "../d3d9/dxt_decode.h"',
+)
+replace_once(
+    bridge,
+    "    uint32_t exception_mode;\n};\n",
+    "    uint32_t exception_mode;\n"
+    "    D3D11_TEXTURE2D_DESC original_texture2d_desc{};\n"
+    "    bool has_original_texture2d_desc = false;\n"
+    "};\n",
+    "bool has_original_texture2d_desc = false;",
+)
+replace_once(
+    bridge,
     "std::map<PrivateDataKey, PrivateDataValue> g_device_private_data;\n",
     "std::map<PrivateDataKey, PrivateDataValue> g_device_private_data;\n"
     "struct GuestMapping {\n"
@@ -494,6 +510,211 @@ d3d11_helpers = r'''HRESULT write_resource_desc(ID3D11Resource *resource, uint32
     }
 }
 
+HRESULT write_texture2d_desc(const D3D11_TEXTURE2D_DESC &desc, uint32_t output)
+{
+    if (!output)
+        return E_POINTER;
+    if (!guest_range_valid(output, 44))
+        return E_INVALIDARG;
+    const uint32_t fields[] = {
+        desc.Width, desc.Height, desc.MipLevels, desc.ArraySize, desc.Format,
+        desc.SampleDesc.Count, desc.SampleDesc.Quality, desc.Usage,
+        desc.BindFlags, desc.CPUAccessFlags, desc.MiscFlags
+    };
+    for (uint32_t i = 0; i < 11; i++)
+        wr32(output + i * 4, fields[i]);
+    return S_OK;
+}
+
+bool bc_rgba_format(DXGI_FORMAT format, DXGI_FORMAT *rgba, unsigned *mode,
+                    uint32_t *block_bytes)
+{
+    switch (format) {
+    case DXGI_FORMAT_BC1_TYPELESS:
+        *rgba = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+        *mode = 1;
+        *block_bytes = 8;
+        return true;
+    case DXGI_FORMAT_BC1_UNORM:
+        *rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+        *mode = 1;
+        *block_bytes = 8;
+        return true;
+    case DXGI_FORMAT_BC1_UNORM_SRGB:
+        *rgba = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        *mode = 1;
+        *block_bytes = 8;
+        return true;
+    case DXGI_FORMAT_BC2_TYPELESS:
+        *rgba = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+        *mode = 3;
+        *block_bytes = 16;
+        return true;
+    case DXGI_FORMAT_BC2_UNORM:
+        *rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+        *mode = 3;
+        *block_bytes = 16;
+        return true;
+    case DXGI_FORMAT_BC2_UNORM_SRGB:
+        *rgba = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        *mode = 3;
+        *block_bytes = 16;
+        return true;
+    case DXGI_FORMAT_BC3_TYPELESS:
+        *rgba = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+        *mode = 5;
+        *block_bytes = 16;
+        return true;
+    case DXGI_FORMAT_BC3_UNORM:
+        *rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+        *mode = 5;
+        *block_bytes = 16;
+        return true;
+    case DXGI_FORMAT_BC3_UNORM_SRGB:
+        *rgba = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        *mode = 5;
+        *block_bytes = 16;
+        return true;
+    default:
+        return false;
+    }
+}
+
+DXGI_FORMAT bc_view_format(DXGI_FORMAT format)
+{
+    DXGI_FORMAT rgba;
+    unsigned mode = 0;
+    uint32_t block_bytes = 0;
+    if (!bc_rgba_format(format, &rgba, &mode, &block_bytes))
+        return format;
+    if (format == DXGI_FORMAT_BC1_TYPELESS
+        || format == DXGI_FORMAT_BC2_TYPELESS
+        || format == DXGI_FORMAT_BC3_TYPELESS)
+        return DXGI_FORMAT_R8G8B8A8_UNORM;
+    return rgba;
+}
+
+HRESULT decode_bc_subresources(
+    const D3D11_TEXTURE2D_DESC &desc,
+    const D3D11_SUBRESOURCE_DATA *source,
+    uint32_t count,
+    unsigned mode,
+    uint32_t block_bytes,
+    std::vector<std::vector<uint8_t>> *pixels,
+    std::vector<D3D11_SUBRESOURCE_DATA> *decoded)
+{
+    if (!source || !count || !pixels || !decoded || !desc.MipLevels
+        || count != static_cast<uint64_t>(desc.MipLevels) * desc.ArraySize)
+        return E_INVALIDARG;
+
+    try {
+        pixels->resize(count);
+        decoded->resize(count);
+        for (uint32_t i = 0; i < count; i++) {
+            const uint32_t mip = i % desc.MipLevels;
+            const uint32_t width = std::max(1u, desc.Width >> std::min(mip, 31u));
+            const uint32_t height = std::max(1u, desc.Height >> std::min(mip, 31u));
+            const uint64_t blocks_wide = (static_cast<uint64_t>(width) + 3) / 4;
+            const uint64_t blocks_high = (static_cast<uint64_t>(height) + 3) / 4;
+            const uint64_t compressed_row = blocks_wide * block_bytes;
+            const uint64_t compressed_size = compressed_row * blocks_high;
+            const uint64_t row_pitch = static_cast<uint64_t>(width) * 4;
+            const uint64_t pixel_size = row_pitch * height;
+            if (!source[i].pSysMem || compressed_row > UINT32_MAX
+                || compressed_size > SIZE_MAX || row_pitch > UINT32_MAX
+                || pixel_size > UINT32_MAX)
+                return E_INVALIDARG;
+            if (source[i].SysMemPitch < compressed_row)
+                return E_INVALIDARG;
+            const uint64_t required_source =
+                static_cast<uint64_t>(source[i].SysMemPitch) * (blocks_high - 1)
+                + compressed_row;
+            if (source[i].SysMemSlicePitch
+                && source[i].SysMemSlicePitch < required_source)
+                return E_INVALIDARG;
+
+            std::vector<uint8_t> tight(static_cast<size_t>(compressed_size));
+            const auto *input = static_cast<const uint8_t *>(source[i].pSysMem);
+            for (uint32_t row = 0; row < blocks_high; row++)
+                std::memcpy(tight.data() + row * compressed_row,
+                    input + static_cast<size_t>(row) * source[i].SysMemPitch,
+                    static_cast<size_t>(compressed_row));
+
+            (*pixels)[i].resize(static_cast<size_t>(pixel_size));
+            decodeDXTRectInto(mode, width, height, tight.data(), tight.size(),
+                0, 0, width, height, (*pixels)[i].data(),
+                static_cast<uint32_t>(row_pitch));
+            (*decoded)[i].pSysMem = (*pixels)[i].data();
+            (*decoded)[i].SysMemPitch = static_cast<UINT>(row_pitch);
+            (*decoded)[i].SysMemSlicePitch = static_cast<UINT>(pixel_size);
+        }
+    } catch (const std::bad_alloc &) {
+        return E_OUTOFMEMORY;
+    } catch (const std::exception &) {
+        return E_INVALIDARG;
+    }
+    return S_OK;
+}
+
+HRESULT create_texture2d_with_bc_fallback(
+    ID3D11Device *device,
+    const D3D11_TEXTURE2D_DESC &desc,
+    const D3D11_SUBRESOURCE_DATA *initial_data,
+    uint32_t initial_data_count,
+    uint32_t output)
+{
+    ID3D11Texture2D *created = nullptr;
+    HRESULT hr = device->CreateTexture2D(&desc, initial_data,
+        output ? &created : nullptr);
+    if (SUCCEEDED(hr) || !output)
+        return wrap_created_object(hr, created, output, AC_D3D11_RESOURCE);
+
+    DXGI_FORMAT fallback_format;
+    unsigned mode = 0;
+    uint32_t block_bytes = 0;
+    if (!bc_rgba_format(desc.Format, &fallback_format, &mode, &block_bytes))
+        return hr;
+
+    D3D11_TEXTURE2D_DESC native_desc = desc;
+    native_desc.Format = fallback_format;
+    if (native_desc.MipLevels == 0)
+        native_desc.MipLevels = mip_count(desc.Width, desc.Height, 1, 0);
+    D3D11_TEXTURE2D_DESC original_desc = desc;
+    original_desc.MipLevels = native_desc.MipLevels;
+
+    std::vector<std::vector<uint8_t>> pixels;
+    std::vector<D3D11_SUBRESOURCE_DATA> decoded;
+    const D3D11_SUBRESOURCE_DATA *native_data = initial_data;
+    if (initial_data) {
+        HRESULT decode_hr = decode_bc_subresources(native_desc, initial_data,
+            initial_data_count, mode, block_bytes, &pixels, &decoded);
+        if (FAILED(decode_hr)) {
+            TM_WARN("D3D11 BC texture fallback decode failed: format=%u hr=%08X",
+                static_cast<unsigned>(desc.Format), static_cast<unsigned>(decode_hr));
+            return decode_hr;
+        }
+        native_data = decoded.data();
+    }
+
+    hr = device->CreateTexture2D(&native_desc, native_data, &created);
+    if (FAILED(hr)) {
+        TM_WARN("D3D11 BC texture fallback creation failed: format=%u hr=%08X",
+            static_cast<unsigned>(desc.Format), static_cast<unsigned>(hr));
+        if (created)
+            created->Release();
+        return hr;
+    }
+
+    HRESULT wrap_hr = wrap_created_object(hr, created, output, AC_D3D11_RESOURCE);
+    const uint32_t guest = SUCCEEDED(wrap_hr) ? rd32(output) : 0;
+    auto it = g_objects.find(guest);
+    if (it != g_objects.end()) {
+        it->second.original_texture2d_desc = original_desc;
+        it->second.has_original_texture2d_desc = true;
+    }
+    return wrap_hr;
+}
+
 HRESULT mapped_resource_size(ID3D11Resource *resource, UINT subresource,
                              const D3D11_MAPPED_SUBRESOURCE &mapped,
                              uint32_t *size)
@@ -546,6 +767,30 @@ replace_once(
     d3d11_helpers
     + "uint32_t invoke(uint32_t kind, uint32_t method, GuestObject &object, const uint32_t *args, uint32_t *argument_count) {\n",
     "HRESULT mapped_resource_size",
+)
+bc_texture_helpers = (
+    "HRESULT write_texture2d_desc"
+    + d3d11_helpers.split("HRESULT write_texture2d_desc", 1)[1]
+        .split("HRESULT mapped_resource_size", 1)[0]
+)
+mapped_resource_anchor = (
+    "HRESULT mapped_resource_size(ID3D11Resource *resource, UINT subresource,\n"
+)
+replace_once(
+    bridge,
+    mapped_resource_anchor,
+    bc_texture_helpers + mapped_resource_anchor,
+    "HRESULT decode_bc_subresources",
+)
+replace_once(
+    bridge,
+    "            TM_WARN(\"D3D11 BC texture fallback decode failed: format=%u hr=%08X\",\n"
+    "                static_cast<unsigned>(desc.Format), static_cast<unsigned>(decode_hr));\n"
+    "            return hr;\n",
+    "            TM_WARN(\"D3D11 BC texture fallback decode failed: format=%u hr=%08X\",\n"
+    "                static_cast<unsigned>(desc.Format), static_cast<unsigned>(decode_hr));\n"
+    "            return decode_hr;\n",
+    "return decode_hr;",
 )
 
 context_methods = r'''    case AC_D3D11_CONTEXT:
@@ -701,7 +946,9 @@ resource_methods = r'''        if (kind == AC_D3D11_RESOURCE && method >= 7 && m
                 resource->Release();
                 return priority;
             }
-            hr = write_resource_desc(resource, args[1]);
+            hr = object.has_original_texture2d_desc
+                ? write_texture2d_desc(object.original_texture2d_desc, args[1])
+                : write_resource_desc(resource, args[1]);
             resource->Release();
             return hr;
         }
@@ -715,6 +962,61 @@ replace_once(
     + "        ID3D11DeviceChild *child = nullptr;\n"
     "        if (method >= 3 && method <= 6) {\n",
     "kind == AC_D3D11_RESOURCE && method >= 7",
+)
+
+replace_once(
+    bridge,
+    "            const D3D11_SUBRESOURCE_DATA *initial_data_ptr = nullptr;\n"
+    "            if (args[2]) {\n"
+    "                uint32_t count = 1;\n",
+    "            const D3D11_SUBRESOURCE_DATA *initial_data_ptr = nullptr;\n"
+    "            uint32_t count = 0;\n"
+    "            if (args[2]) {\n"
+    "                count = 1;\n",
+    "uint32_t count = 0;\n            if (args[2])",
+)
+
+replace_once(
+    bridge,
+    "            if (method == 5) {\n"
+    "                D3D11_TEXTURE2D_DESC desc{};\n"
+    "                if (!read_guest_pod(args[1], &desc)) return E_INVALIDARG;\n"
+    "                ID3D11Texture2D *created = nullptr;\n"
+    "                HRESULT hr = device->CreateTexture2D(&desc, initial_data_ptr,\n"
+    "                    output ? &created : nullptr);\n"
+    "                return wrap_created_object(hr, created, output, AC_D3D11_RESOURCE);\n"
+    "            }\n",
+    "            if (method == 5) {\n"
+    "                D3D11_TEXTURE2D_DESC desc{};\n"
+    "                if (!read_guest_pod(args[1], &desc)) return E_INVALIDARG;\n"
+    "                return create_texture2d_with_bc_fallback(device, desc,\n"
+    "                    initial_data_ptr, initial_data_ptr ? count : 0, output);\n"
+    "            }\n",
+    "create_texture2d_with_bc_fallback(device, desc",
+)
+
+replace_once(
+    bridge,
+    "            hr = write_resource_desc(resource, args[1]);\n",
+    "            hr = object.has_original_texture2d_desc\n"
+    "                ? write_texture2d_desc(object.original_texture2d_desc, args[1])\n"
+    "                : write_resource_desc(resource, args[1]);\n",
+    "object.has_original_texture2d_desc\n                ? write_texture2d_desc",
+)
+
+replace_once(
+    bridge,
+    "                    desc_ptr = &desc;\n"
+    "                }\n"
+    "                ID3D11ShaderResourceView *created = nullptr;\n",
+    "                    desc_ptr = &desc;\n"
+    "                }\n"
+    "                auto texture_it = g_objects.find(args[1]);\n"
+    "                if (desc_ptr && texture_it != g_objects.end()\n"
+    "                    && texture_it->second.has_original_texture2d_desc)\n"
+    "                    desc.Format = bc_view_format(desc.Format);\n"
+    "                ID3D11ShaderResourceView *created = nullptr;\n",
+    "bc_view_format(desc.Format)",
 )
 
 cpu = "jit/src/cpu.rs"

@@ -105,6 +105,9 @@ unsupported or unstageable resource layouts return explicit HRESULT errors. The 
 and in-game overlay also offer **Save Full Diagnostics (File)**, which streams saved snapshots,
 crash context, and complete runtime logs to a text file through Android's Save As picker. Full
 clipboard copying is blocked above 512 KiB to avoid hanging Android's System UI.
+If native texture creation fails for BC1/BC2/BC3, the recovered D3D11 bridge now decodes uploaded
+subresources to RGBA8 and translates shader-resource-view formats while preserving the guest
+texture descriptor. This fallback uses more GPU memory and needs device testing.
 
 ## License
 
