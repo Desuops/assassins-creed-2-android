@@ -1,0 +1,175 @@
+Assassin's Creed III Android Probe - Handoff
+Updated: 2026-12-11
+
+PURPOSE AND CURRENT SCOPE
+-------------------------
+The long-term goal is an Android ARM64 port of the PC version of Assassin's
+Creed III, using the Assassin's Creed II Android recompilation project as its
+runtime and graphics foundation. The target device is a MediaTek Dimensity 6300
+with a Mali-G57 GPU.
+
+The current deliverable is only an AC3 diagnostic probe. It loads the user's
+AC3 PC executable in generic 32-bit probe mode, lazily recompiles x86 functions
+to ARM64, and exercises the Android runtime and D3D11/Vulkan path. It is not yet
+a playable AC3 port. AC2-specific Orbit, exception, and EaglePatch offsets are
+intentionally skipped in generic probe mode.
+
+The Android package is ch.plum.ac3probe. The APK does not contain AC3 game
+files; the user supplies their own game files to the installed app.
+
+TECHNICAL APPROACH
+------------------
+- AC3SP.exe is a 32-bit x86 PE. Guest code runs in the project's guest address
+  space and is lazily compiled for Android ARM64 by the Cranelift JIT.
+- The portable runtime provides Win32 and offline Ubisoft/Uplay shims.
+- The recovered D3D11 bridge marshals 32-bit guest COM objects and calls into
+  the project's DXVK/Vulkan stack.
+- Android uses the system Vulkan driver unless the user selects another driver.
+- Winlator success shows that the device can run the game through Winlator's
+  compatibility stack; it does not prove that the native Mali driver supports
+  every feature or texture format.
+
+WORKING TREE AND BUILD
+----------------------
+Current branch: ac3-probe-vkd3d-checkpoint
+Latest implementation commit: ecc9825
+Commit title: Fix Uplay offline achievements null list pointer and BCn texture
+fallback
+
+The GitHub origin branch was verified to point at ecc9825 before this handoff
+was created. That implementation commit contains the durable build-time
+patcher and related README update. The recovered source snapshot is local under
+work/recovery/source_zip/ and is ignored by Git.
+
+Build the diagnostic APK:
+  ./build.sh --ac3-probe "/path/to/assassins-creed-2-android-main.zip"
+
+In the original recovery workspace, the recovered snapshot is already present,
+so ./build.sh --ac3-probe can use it without a ZIP argument. The build applies
+tools/patch_ac3_probe_diagnostics.py to that recovered source, builds the
+diagnostic APK, and writes it under out/. A local rebuild completed on
+2026-12-11. The local output was
+out/AssassinsCreed3-Android-0.1.8-diagnostic.apk (9,241,016 bytes), SHA-256
+b288f23ea80c7ac89cca9a6528d8ae7426e0685b34a4be6b43ed9caabbccd02e.
+Its ZIP integrity and SHA-256 sidecar were verified. The APK remains ignored
+under out/ and has not been device-tested after packaging.
+
+The collaborator needs a clone of the pushed branch, the recovered project
+source ZIP/snapshot needed by the build, and their own legally obtained AC3 game
+files for device testing. Do not put game files, recovered executables, APKs,
+generated libraries, generated code, work/, or out/ into GitHub. Run
+python3 tools/audit_clean_tree.py before any commit.
+
+MILESTONES AND CHANGES ALREADY MADE
+-----------------------------------
+- Recovered the AC3 probe project from the user's remaining files and configured
+  a separate Android package so it can coexist with the AC2 app.
+- Fixed earlier PE loading/address-space initialization issues, including
+  mapping the PE image before shim registration allocates guest heap pages.
+- Added diagnostics that preserve current/previous session snapshots and
+  Android process-exit/native-crash context. Added Save Full Diagnostics (File)
+  so large logs can be saved without copying to the clipboard.
+- Added IDXGIDevice1 handling and support for passing it to
+  IDXGIFactory::CreateSwapChain.
+- Built a pinned vkd3d 1.4 HLSL-to-DXBC compiler path for the observed
+  D3DCompile VSMain/vs_4_0 call, including a guest-visible ID3DBlob. Unsupported
+  macro/include callbacks and nonzero compiler flags are reported rather than
+  treated as success.
+- Adjusted optional Vulkan feature enablement to follow device-reported
+  capabilities and added feature-level diagnostics. The tested device selected
+  D3D feature level 10.0 after rejecting higher requested levels.
+- Implemented guest-addressable D3D11 context Map/Unmap staging and copyback,
+  plus marshalled resource type/descriptor queries. These paths need continued
+  device testing.
+- Added a BC1/BC2/BC3-to-RGBA8 fallback for failed native compressed-texture
+  creation, using the existing DXT decoder. The bridge translates shader view
+  formats and preserves the guest-visible texture descriptor.
+- Corrected the offline UPLAY_ACH_GetAchievements result so success returns a
+  valid empty-list structure instead of a null list pointer.
+
+LATEST DEVICE AND LOG EVIDENCE
+------------------------------
+Latest report discussed:
+  ac3-probe-full-diagnostics-20261211-202127.txt
+
+Its app build metadata says version 0.1.8, build_utc
+2026-12-11T14:38:33Z. The latest snapshot reached 21,148 compiled functions
+(0 cached), a substantial increase over the earlier roughly 13,000-function
+crashes. The log shows the Uplay empty-list shim returning a non-null list
+pointer (02A9FFF0), confirming that this change was present in that run.
+
+Device/runtime facts reported:
+- System Vulkan driver, Vulkan 1.3.219.
+- Device RAM reported as 3642 MB; DXVK low-RAM mode reported a 512 MB
+  maxAvailableMemory setting.
+- Render resolution 1200x540 on a 1600x720 surface.
+- D3D11 selected feature level 10.0.
+- The game opened its window and began loading AC3 title-screen data.
+
+BC TEXTURES
+-----------
+The log contains 238 native "Cannot create texture" records: 186 BC1
+(DXGI_FORMAT 71), 1 BC2 (74), and 51 BC3 (77). The estimated full-mip
+RGBA8 storage for those descriptors is about 119.5 MiB. The native failure
+messages are expected when the driver cannot create BC images and do not by
+themselves prove that the CPU fallback failed. No explicit fallback-failure
+message appears in this report, and execution progressed substantially farther;
+fallback success is likely but not directly logged as a success event.
+
+LATEST CRASH
+------------
+The latest process exit is SIGSEGV (signal 11), not an Android LOW_MEMORY exit.
+The newest crash context reports:
+- guest PC 0x008AAD3F
+- guest function 0x008B8AC0
+- guest_va 0
+- saved guest EAX 0x02BB7800
+
+Disassembly at 0x008AAD30 shows a game-side D3D11 helper loading a context-like
+pointer from [ECX+8], then dereferencing its vtable. Offset 0x38 in that vtable
+is ID3D11DeviceContext slot 14, Map. The crash PC is at the vtable dereference,
+before the bridge's Map method is dispatched. The reported null guest fault
+address and saved EAX value do not agree cleanly, so the exact bad pointer and
+its origin are not yet proven. The next investigation should trace the context
+pointer stored in this game-side wrapper and compare it with the guest context
+objects returned by D3D11CreateDevice/GetImmediateContext. Avoid assuming that
+the Map bridge implementation itself is the immediate fault.
+
+The report also retains the earlier crash context at guest PC 0x005CEEAF. That
+path follows a call through guest thunk 0x00D1BF8C, identified as
+UPLAY_GetOverlappedOperationResult, and then accesses a null game field. Keep
+this distinct from the GetAchievements empty-list fix; do not claim that the
+newer Uplay change definitively explains or fixes every earlier Uplay-related
+failure.
+
+Other D3D11 context calls remain logged as unimplemented, notably slots 46
+(CopySubresourceRegion), 47 (CopyResource), and 50 (ClearRenderTargetView).
+They may become relevant later, but the latest crash occurs earlier at the
+game-side Map vtable lookup.
+
+RECOMMENDED NEXT STEPS
+----------------------
+1. Inspect the game-side object at the latest crash and determine what
+   [ECX+8] should contain; compare it to the guest context address written by
+   D3D11CreateDevice/GetImmediateContext.
+2. Verify guest vtable contents and the context object's lifetime/identity
+   without changing the game executable or adding broad logging.
+3. If a fix is made, keep it in tools/patch_ac3_probe_diagnostics.py so it is
+   reproducible from the recovered source snapshot.
+4. Run targeted syntax/build checks, rebuild the diagnostic APK, and have the
+   user test it on-device. Record whether the crash advances and the new guest
+   PC/function.
+5. Continue implementing D3D11 methods only when evidence shows they are the
+   next blocker; keep host-verified and device-verified results distinct.
+
+DO NOT OVERSTATE
+---------------
+- 21,148 compiled functions is meaningful progress, not proof of playable
+  gameplay.
+- The latest crash is not proven to be a Mali BC-format problem; the failing
+  instruction is in a game-side D3D11 Map wrapper.
+- The BC fallback is likely active but lacks an explicit success counter.
+- Winlator capability does not guarantee identical native Android driver
+  capabilities.
+- The latest APK rebuild was archive/checksum-verified but has not been tested
+  on the device after that rebuild.
