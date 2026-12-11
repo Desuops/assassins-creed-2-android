@@ -1,5 +1,18 @@
 Assassin's Creed III Android Probe - Handoff
-Revision: 2026-12-11 17:39 UTC
+Revision: 2026-12-11 17:54 UTC
+
+EVIDENCE LABELS USED BELOW
+-------------------------
+- REPOSITORY-VERIFIED: checked against tracked source/build files and, where
+  available, the applied recovered source tree.
+- LOCAL-ARTIFACT-VERIFIED: checked against ignored files in this Codespace,
+  such as the recovered source tree, game executable, or APK. These files are
+  not part of a normal clone.
+- PRIOR-REPORT SUMMARY: transcribed from the user's previously uploaded device
+  report as analyzed in the earlier conversation. The report itself is absent
+  from this workspace, so these values cannot be independently recounted here.
+- USER-REPORTED: information supplied by the user, not established by code.
+- UNKNOWN: no evidence in the checked files/report summary establishes it.
 
 READ THIS FIRST
 ---------------
@@ -25,7 +38,7 @@ PURPOSE AND CURRENT SCOPE
 The long-term goal is an Android ARM64 port of the PC version of Assassin's
 Creed III, using the Assassin's Creed II Android recompilation project as its
 runtime and graphics foundation. The target device is a MediaTek Dimensity 6300
-with a Mali-G57 GPU.
+with a Mali-G57 GPU (USER-REPORTED device specification).
 
 The current deliverable is only an AC3 diagnostic probe. It loads the user's
 AC3 PC executable in generic 32-bit probe mode, lazily recompiles x86 functions
@@ -43,10 +56,12 @@ TECHNICAL APPROACH
 - The portable runtime provides Win32 and offline Ubisoft/Uplay shims.
 - The recovered D3D11 bridge marshals 32-bit guest COM objects and calls into
   the project's DXVK/Vulkan stack.
-- Android uses the system Vulkan driver unless the user selects another driver.
-- Winlator success shows that the device can run the game through Winlator's
-  compatibility stack; it does not prove that the native Mali driver supports
-  every feature or texture format.
+- The prior device report identified the system Vulkan driver as selected for
+  that run. The current local APK archive also contains libvulkan_turnip.so;
+  that fact alone does not establish that Turnip was selected.
+- The user reports that the game ran under Winlator. That is USER-REPORTED and
+  does not prove that the native Android Vulkan driver supports every feature
+  or texture format.
 
 WORKING TREE AND BUILD
 ----------------------
@@ -57,11 +72,10 @@ fallback
 
 At the start of this handoff revision, local HEAD and
 origin/ac3-probe-vkd3d-checkpoint both pointed to
-2174f1b4317cbde0ff6790fa8a4d15ef4a459278. That was the initial
-handoff-document commit; this revision is a later documentation update. The
-runtime patch is in ecc9825, with the original BCn fallback introduced in
-dd8652d. The source, build-time patcher, and README changes are tracked; the
-recovered AC3 source snapshot and game files are not.
+83baec7aff599c6180d50fa9007d59410be39cb5. That commit expanded the previous
+handoff. The runtime patch is in ecc9825, with the original BCn fallback
+introduced in dd8652d. The source, build-time patcher, and README changes are
+tracked; the recovered AC3 source snapshot and game files are not.
 
 The recovered source tree currently exists locally at
 work/recovery/source_zip/assassins-creed-2-android-main/ and is ignored by Git.
@@ -81,12 +95,13 @@ work/ac3-probe-source/ extraction path even when the standard source tree is
 present; the wrapper refuses to continue if that extraction path already
 exists.
 
-The ZIP must contain a top-level assassins-creed-2-android-main/ directory.
-The wrapper extracts that subtree into work/ac3-probe-source/ when the standard
-recovered source directory is absent; it refuses to overwrite an existing
-extraction directory. The build requires Docker; the recovered source build
-uses a linux/amd64 Docker image for the Android SDK/NDK build. A local rebuild
-completed on 2026-12-11. Its output was
+The ZIP entries must be rooted under the
+assassins-creed-2-android-main/ prefix; a separate explicit directory entry is
+not required. The wrapper extracts that subtree into work/ac3-probe-source/
+when the standard recovered source directory is absent; it refuses to
+overwrite an existing extraction directory. The build requires Docker; the
+recovered source build uses a linux/amd64 Docker image for the Android SDK/NDK
+build. A local rebuild completed on 2026-12-11. Its output was
 out/AssassinsCreed3-Android-0.1.8-diagnostic.apk (9,241,016 bytes), SHA-256
 b288f23ea80c7ac89cca9a6528d8ae7426e0685b34a4be6b43ed9caabbccd02e.
 Its ZIP integrity and SHA-256 sidecar were verified. It contains ARM64
@@ -134,7 +149,12 @@ Latest report discussed:
   ac3-probe-full-diagnostics-20261211-202127.txt
 
 This is the user's uploaded report, not a file committed in the repository. It
-was not found at the repository root during this handoff revision.
+was not found anywhere in the workspace during this handoff revision.
+
+All numerical/device observations in this section are PRIOR-REPORT SUMMARY
+values carried forward from the earlier log review. Because the report itself
+is missing, they have not been independently recounted during this revision.
+Re-upload the exact report before treating these numbers as newly verified.
 
 Its app build metadata says version 0.1.8, build_utc
 2026-12-11T14:38:33Z. The latest snapshot reached 21,148 compiled functions
@@ -188,6 +208,9 @@ tools/patch_ac3_probe_diagnostics.py records guest_va as the signal's host fault
 address minus the guest-memory base when the address lies in the mapped 4-GiB
 guest range. Therefore guest_va=0 means the fault translated to guest offset
 zero; it does not necessarily mean the process dereferenced host address NULL.
+Under this same code, guest_va=0xffffffffffffffff means the signal address was
+outside the mapped 4-GiB guest range. Read fault and guest_base as well as
+guest_va; do not infer them from guest_va alone.
 The same handler records guest EAX from the runtime's saved x86 register state.
 The faulting instruction uses EAX after the preceding mov eax, [ecx+8], but the
 summarized register value is 0x02BB7800 while the fault translated to guest
@@ -208,12 +231,24 @@ through [ECX+8], but invalid wrapper state, object lifetime, or a mismatch in
 the crash snapshot are not yet distinguished. Trace the value and its
 provenance; do not assume the Map implementation itself caused this crash.
 
-The report also retains the earlier crash context at guest PC 0x005CEEAF. That
-path follows a call through guest thunk 0x00D1BF8C, identified as
-UPLAY_GetOverlappedOperationResult, and then accesses a null game field. Keep
-this distinct from the GetAchievements empty-list fix; do not claim that the
-newer Uplay change definitively explains or fixes every earlier Uplay-related
-failure.
+The report also retains the earlier crash context at guest PC 0x005CEEAF. The
+local PE was independently disassembled around this address. At 0x005CEE85,
+the code calls thunk 0x00D1BF8C. The thunk jumps through IAT address
+0x01B435F4, which the PE import table maps to
+uplay_r1_loader.dll!UPLAY_GetOverlappedOperationResult. After the call, the
+game reads its output at [EBP-4]; if that value is zero, it branches to
+0x005CEEA1, loads EDX from [EDI+0x50] at 0x005CEEA7, then dereferences [EDX]
+at 0x005CEEAF. If [EDI+0x50] is zero, that instruction would access guest
+offset zero. The exact saved EDX/EDI values from the absent report are needed
+to confirm that this is what happened in that run.
+
+In the current ignored recovered source tree,
+shim_UPLAY_GetOverlappedOperationResult (runtime/src/misc.c:519-523) writes
+zero to the result output at ARG(1), zeroes two dwords at ARG(0) when non-null,
+and returns success. This makes the caller's zero-output branch a plausible
+connection, but does not prove root cause or the expected Uplay semantics.
+Keep this path distinct from the UPLAY_ACH_GetAchievements empty-list fix; do
+not claim the achievements change fixes this separate call.
 
 Other D3D11 context calls remain logged as unimplemented, notably slots 46
 (CopySubresourceRegion), 47 (CopyResource), and 50 (ClearRenderTargetView).
@@ -317,7 +352,7 @@ Tracked files that are the source of truth for this work:
 Relevant implementation areas in the patcher/recovered source:
 
 - The offline Uplay achievements shim is patched in runtime/src/misc.c.
-- The guest D3D11/DXGI COM bridge changes target gfx/d3d9/d3d9_bridge.cpp and
+- The guest D3D11/DXGI COM bridge changes target gfx/d3d11/d3d11_bridge.cpp and
   gfx/d3d11/d3d11_glue.cpp in the recovered snapshot.
 - Native crash persistence and the full-diagnostics UI are patched into
   android/native/jni_main.c and
@@ -379,6 +414,30 @@ D3D11 Map/Unmap:
   implementation is in the build-time patcher and has not been confirmed by a
   successful device run.
 
+Guest D3D11 COM-object layout and creation:
+- In the current ignored source snapshot,
+  gfx/d3d11/d3d11_bridge.cpp::wrap_native allocates a 16-byte guest object,
+  writes its guest vtable address at object+0 and kGuestObjectMagic
+  (0xac0d11f1) at object+4, then records it in g_objects and g_native_objects.
+- D3D11CreateDevice output wrapping in
+  gfx/d3d11/d3d11_glue.cpp::wrap_device_outputs calls acD3D11Wrap for the
+  device and immediate-context outputs. acD3D11Wrap delegates to wrap_native.
+- ID3D11Device::GetImmediateContext is dispatched by method index 40 in
+  d3d11_bridge.cpp; it calls the native GetImmediateContext, wraps the returned
+  context with wrap_native, then writes that guest address to the guest output.
+- wrap_native keys the guest wrapper cache by native interface pointer and
+  interface kind; it also tracks canonical IUnknown identity. When the exact
+  native pointer/kind is already wrapped, it returns the existing guest
+  address and increments its reference count.
+- Therefore, if the game's [ECX+8] is intended to contain one of these guest
+  D3D11 interface pointers, the first dword at that address should be the
+  bridge's guest vtable pointer. Confirm the type and lifetime from the game's
+  writes/callers before assuming that [ECX+8] is a D3D11 context.
+- Compare the guest address and first dword against the bridge object registry
+  and the outputs of both creation paths. Do not compare a host ID3D11 pointer
+  directly with a 32-bit guest pointer. Do not assume two wrappers must match
+  unless the native pointer/kind cache key matches.
+
 BC1/BC2/BC3 fallback:
 - The fallback is attached to D3D11 Texture2D creation. It first tries the
   original BC texture. It retries only when that creation fails and a guest
@@ -401,6 +460,10 @@ Offline Uplay achievements:
 - The observed import is UPLAY_ACH_GetAchievements from
   uplay_r1_loader.dll. The shim uses four arguments: filter, account,
   list_out, and overlapped_out.
+- The local executable call site at 0x005BFFC8 pushes four arguments before
+  calling thunk 0x00D1BF80. That thunk jumps through IAT address 0x01B435EC,
+  which the PE import table maps to UPLAY_ACH_GetAchievements. The observed
+  push sequence is consistent with the shim's ARG(0)..ARG(3) use.
 - On success it writes a pointer to a zeroed 8-byte empty-list structure
   through list_out, zeroes the overlapped output when present, logs the values,
   and returns success. The latest report logged a non-null list pointer,
@@ -475,3 +538,226 @@ SCOPE AND SAFETY
   run python3 tools/audit_clean_tree.py and inspect git status.
 - This handoff revision changes documentation only; it does not change runtime
   code, rebuild the APK, or establish new device behavior.
+
+SOURCE REFERENCE INDEX
+----------------------
+Paths below are relative to the repository root. Line numbers are for the
+source revision checked on 2026-12-11 and can move in later revisions. Files
+under work/ are ignored local recovered-source files; they will not exist in a
+normal Git clone unless the recovered source snapshot is supplied.
+
+Tracked source / build references:
+- build.sh:1-13: command usage and the early --ac3-probe dispatch. The AC3
+  branch calls tools/build_ac3_probe.sh before the normal AC2 Docker build
+  block; plain top-level --lazy is not the AC3 build command.
+- tools/build_ac3_probe.sh:7-70: recovered-source path, ZIP extraction,
+  overwrite refusal, safe path checks, and source-tree marker checks.
+- tools/build_ac3_probe.sh:72-197: probe branding, app ID replacement, and
+  DXVK optional-feature patching.
+- tools/build_ac3_probe.sh:199-216: apply the durable patcher, run the
+  recovered build, locate the intermediate Lazy JIT APK, copy/rename it, and
+  create the SHA-256 sidecar.
+- README.md:73-112: user-facing scope, build command, package name, no-game-data
+  build requirement, graphics patches, diagnostics UI, and current caveats.
+- tools/patch_ac3_probe_diagnostics.py:174-295: crash-context fields and
+  signal-handler integration.
+- tools/patch_ac3_probe_diagnostics.py:355-427: UPLAY_ACH_GetAchievements
+  compatibility patch.
+- tools/patch_ac3_probe_diagnostics.py:523-792: resource descriptor, BC
+  format conversion, BC decode, and Texture2D fallback helpers.
+- tools/patch_ac3_probe_diagnostics.py:872-995: D3D11 context Map/Unmap
+  bridge dispatch.
+- tools/patch_ac3_probe_diagnostics.py:1098-1149: per-instruction guest_pc
+  field additions to the Cranelift runtime and crash report.
+- tools/patch_ac3_probe_diagnostics.py:1151-1808: clipboard-size protection,
+  saved-diagnostic source list, button/UI patch, and Save As export.
+- tools/patch_ac3_probe_diagnostics.py:1816-2285: generated D3DCompile shim,
+  pinned vkd3d 1.4 build setup, and linkage changes.
+- tools/patch_ac3_probe_diagnostics.py:2299-2311: PE image mapping before
+  shim registration allocates guest heap pages.
+
+Recovered-source cross-checks, currently available only in this workspace:
+- android/app/src/main/java/ch/plum/ac2recomp/GameImporter.java:122-125
+  recognizes a PE32 x86 AC3SP.exe; the wrapper also checks this file and the
+  generic-mode marker before building.
+- runtime/src/thread.c:273-285 loads the image before registering shims and
+  logs that AC2-specific Orbit/EH/EaglePatch offsets are skipped for a
+  non-AC2-identified executable.
+- gfx/d3d11/d3d11_bridge.cpp:26-31 defines the object magic and COM-kind
+  method counts; :270-315 implements native-to-guest wrapping and the guest
+  object memory layout; :1864-1871 wraps GetImmediateContext's output;
+  :1884 onward dispatches context methods.
+- gfx/d3d11/d3d11_glue.cpp:98-106 wraps D3D11CreateDevice device/context
+  outputs. Both it and GetImmediateContext use wrap_native (directly or through
+  acD3D11Wrap), then store a 32-bit guest address for the game.
+- runtime/src/misc.c:519-523 contains the current
+  UPLAY_GetOverlappedOperationResult shim; :525-548 contains the empty
+  UPLAY_ACH_GetAchievements list shim.
+- android/native/jni_main.c:174-235 contains the applied crash record format.
+- android/app/src/main/java/ch/plum/ac2recomp/MainActivity.java:521-630
+  identifies saved diagnostic files, clipboard limit behavior, and file export.
+- The applied source tree was searched for the same patch markers as the
+  tracked patcher. Matching results were found for Uplay, BC fallback, Map,
+  guest_pc, guest_va, and Save Full Diagnostics.
+
+Local executable cross-check commands and results:
+- `objdump -f ref/ac3/AC3SP.exe` identifies a PE i386 executable. The file is
+  user-provided and ignored; this command must be rerun against the user's own
+  executable if the local recovered file is absent.
+- `objdump -D -Mintel --start-address=0x008AAD30 --stop-address=0x008AAD65 ref/ac3/AC3SP.exe`
+  verifies the exact current-crash instruction sequence listed above.
+- `objdump -D -Mintel --start-address=0x005CEE60 --stop-address=0x005CEEC0 ref/ac3/AC3SP.exe`
+  verifies the older Uplay call and the conditional dereference at 0x005CEEAF.
+- `objdump -D -Mintel --start-address=0x00D1BF80 --stop-address=0x00D1BF98 ref/ac3/AC3SP.exe`
+  shows the short import thunks and their IAT addresses. A PE32 import-table
+  parse maps IAT 0x01B435F4 to
+  uplay_r1_loader.dll!UPLAY_GetOverlappedOperationResult and
+  0x01B435EC to UPLAY_ACH_GetAchievements.
+- `objdump -D -Mintel ref/ac3/AC3SP.exe | rg 'call.*0xd1bf80'` found the
+  achievements call at 0x005BFFC8. Its four pushes were inspected separately.
+
+Artifact and repository checks performed during this revision:
+- `stat` reported the local diagnostic APK as 9,241,016 bytes.
+- `sha256sum` and the `.sha256` sidecar both reported
+  b288f23ea80c7ac89cca9a6528d8ae7426e0685b34a4be6b43ed9caabbccd02e.
+- `unzip -l` showed an ARM64 APK with libacrecomp.so and
+  libvulkan_turnip.so. The APK listing plus README.md/build wrapper indicate
+  the build packages app/runtime files, not user game files. The bundled
+  Turnip library is not evidence that the prior run selected it.
+- Before this update, local HEAD and the remote branch tip both pointed to
+  83baec7aff599c6180d50fa9007d59410be39cb5. Verify the commit containing this
+  revision separately when checking the branch history.
+- `python3 tools/audit_clean_tree.py` passed after editing: 219 files checked,
+  with no game files/binaries, private paths/IPs/keys, or stale template refs.
+- `git diff --check` passed after editing. This is a documentation-only change;
+  no runtime build is required. Do not copy the log or binaries into Git just
+  to make these checks easier.
+
+Evidence that cannot be checked twice in this workspace:
+- The full device report is missing. All reported function counts, device
+  memory, Vulkan version/driver selection, render dimensions, selected D3D11
+  feature level, BC record totals, and crash register values above are
+  PRIOR-REPORT SUMMARY, not newly verified observations.
+- The user-reported target hardware and Winlator result are not independently
+  established by repository sources.
+- The latest APK hash proves local file identity, not which APK was installed
+  for the earlier device run.
+
+COMMON QUESTIONS / IF STUCK
+---------------------------
+Q: Which command builds the AC3 work rather than the original AC2 APK?
+A: In this workspace use `./build.sh --ac3-probe`. With a clean clone and a
+   compatible recovered-source ZIP, use
+   `./build.sh --ac3-probe "/path/to/assassins-creed-2-android-main.zip"`.
+   Plain `./build.sh --lazy` is the normal AC2 Lazy JIT build.
+
+Q: Does the AC3 source automatically come from GitHub?
+A: No. Git tracks the patcher and build wrapper, not the recovered AC3 source
+   snapshot. A clean clone needs the recovered source ZIP/tree from the user's
+   files. The app's game executable/data are also not in Git.
+
+Q: Why does the intermediate build filename say Assassin's Creed 2?
+A: The wrapper runs the recovered source's existing `./build.sh --lazy`, then
+   requires its `AssassinsCreed2-Android-*-lazy.apk` and copies it to the
+   distinct `AssassinsCreed3-Android-<version>-diagnostic.apk` filename. The
+   patcher changes the final app ID to ch.plum.ac3probe and its label to AC3
+   Probe (Diagnostics).
+
+Q: Do I need the full game data or executable just to build the APK?
+A: No. README.md says game data is needed to play/test, not compile the
+   diagnostic APK. Import the user's legally obtained game files only for
+   device runtime testing.
+
+Q: Why can a ZIP build refuse with "Refusing to overwrite existing source
+   directory"?
+A: Supplying any ZIP argument selects work/ac3-probe-source, and the script
+   refuses if that directory already exists. In this Codespace, omit the ZIP
+   argument to use work/recovery/source_zip/... . If the source state is
+   unclear, inspect it; do not recursively delete it to get past the error.
+
+Q: Why does a clean clone fail with "source tree does not contain the recovered
+   AC3 diagnostic probe"?
+A: The supplied snapshot must recognize AC3SP.exe in
+   android/app/src/main/java/ch/plum/ac2recomp/GameImporter.java and contain
+   "generic 32-bit probe mode" in runtime/src/thread.c. A plain AC2 upstream
+   source ZIP is not necessarily the recovered AC3 snapshot.
+
+Q: What if the build says it expected exactly one Lazy JIT APK?
+A: tools/build_ac3_probe.sh requires exactly one
+   AssassinsCreed2-Android-*-lazy.apk in the recovered source's out/ directory
+   before it copies the result. Inspect the directory and build output to find
+   why zero or multiple matches exist. Do not delete wildcard-matched outputs
+   without first identifying and preserving any useful artifact.
+
+Q: What if the build says Docker or an Android SDK/NDK tool is missing?
+A: The AC3 wrapper invokes the recovered source's Docker-based build, which
+   targets linux/amd64. Confirm Docker is installed/running and the image build
+   completes. The repo's AC3 wrapper does not replace the recovered source
+   build's SDK/NDK requirements. Do not switch to the root AC2 --lazy command
+   as a workaround; that builds a different APK.
+
+Q: Should a fix be made directly in work/recovery/source_zip/...?
+A: Not as the only change. That tree is ignored. Implement durable source
+   changes in tools/patch_ac3_probe_diagnostics.py so a collaborator can
+   reproduce them. The patcher intentionally fails on unexpected source
+   anchors; investigate a mismatch rather than bypassing it.
+
+Q: Does 21,148 functions mean the game is playable?
+A: No. It is the function count recorded by the prior report only. It proves
+   neither rendered gameplay nor stable input, audio, saves, or completion.
+
+Q: Do the BC1/BC2/BC3 errors prove the Mali GPU lacks BC support?
+A: No. The absent report cannot be checked here, and a native creation failure
+   is not by itself a device capability query. The fallback runs only after a
+   failed Texture2D creation with a guest output pointer; check the exact call,
+   Vulkan feature report, and fallback warnings before attributing the failure.
+   The installed device's `textureCompressionBC` capability is UNKNOWN here.
+
+Q: Did the latest crash call Map, and should Map be implemented again?
+A: No evidence says the bridge Map function was reached. The local guest
+   instruction at 0x008AAD3F loads `[EAX]`; the +0x38 Map function-pointer
+   lookup occurs later at 0x008AAD54. Method 14 Map bridge code already exists.
+   Resolve the object pointer and crash-field mismatch first.
+
+Q: Why does guest_va=0 not agree with guest_eax=0x02BB7800?
+A: `guest_va` is calculated from the host signal address and guest base;
+   guest_eax is emitted from the runtime's saved x86 register state. The code
+   confirms they are separate captures. At the reported instruction, the
+   effective address comes from EAX. If the values are copied correctly from
+   the same crash, they need investigation; they do not prove which pointer
+   was actually dereferenced. Re-read the complete record, including `fault`,
+   `guest_base`, `host_pc`, and `host_insn`.
+
+Q: Why do guest_pc and guest_func differ?
+A: `guest_pc` is the per-instruction address stored by the added Cranelift
+   instrumentation. `guest_func` is g_cur_func, which the recomp runtime sets
+   at function entry. They are different fields and should not be substituted
+   for each other. Check the exact call/trace context before treating their
+   reported difference as a bug.
+
+Q: Is the older Uplay crash the same as the achievements pointer bug?
+A: No. 0x00D1BF8C maps to UPLAY_GetOverlappedOperationResult; the achievements
+   import uses another thunk (0x00D1BF80). The current result shim writes zero
+   to an output and returns success; the game's later branch can reach a
+   dereference at 0x005CEEAF. This is a separate path and its exact old register
+   context is unavailable without the report.
+
+Q: How do I get a usable log without clipboard copy?
+A: In the probe, choose Save Full Diagnostics (File) and save the generated
+   `ac3-probe-full-diagnostics-<timestamp>.txt`. This uses Android's document
+   picker. It includes build identity and available saved snapshots, crash
+   contexts, process-exit details, and logs. Share that text file; do not send
+   game files.
+
+Q: Does the local APK being ARM64 or containing libvulkan_turnip.so prove the
+   device used Turnip?
+A: No. The APK archive contains that library, but the prior report summary says
+   the system Vulkan driver was selected for the run. The report must be
+   re-opened to independently confirm the actual selection.
+
+Q: What should count as a successful fix?
+A: First, a source/build check shows the new patch compiles and the APK hash is
+   recorded. Then the user tests that exact APK on-device with their own game
+   files, and a new report shows the old fault no longer occurs or execution
+   advances. A host build alone is not device verification; reaching a window
+   or compiling more functions is not proof of playability.
