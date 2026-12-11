@@ -96,7 +96,15 @@ addressing the null-device path identified in the latest crash log. Its build no
 checksum-pinned vkd3d 1.4 source archive and builds the HLSL-to-DXBC compiler used by the observed
 `D3DCompile` `VSMain`/`vs_4_0` call, including a guest-visible `ID3DBlob`. Macro/include callbacks
 and nonzero compiler flags are explicitly reported as unsupported rather than treated as success;
-the actual AC3 shader path still needs device testing.
+the actual AC3 shader path still needs device testing. It also maps the PE image before shim
+registration allocates guest-heap pages, preventing AC3's large fixed-base image from overlapping
+the runtime allocator. The D3D11 bridge now handles context `Map`/`Unmap` with guest-addressable
+staging buffers and copyback, and marshals resource type/descriptor queries instead of exposing
+host pointers to the 32-bit game. This mapping path is source-checked but still needs device testing;
+unsupported or unstageable resource layouts return explicit HRESULT errors. The probe's main menu
+and in-game overlay also offer **Save Full Diagnostics (File)**, which streams saved snapshots,
+crash context, and complete runtime logs to a text file through Android's Save As picker. Full
+clipboard copying is blocked above 512 KiB to avoid hanging Android's System UI.
 
 ## License
 

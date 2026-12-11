@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply diagnostics, DXGI, and D3DCompile patches to the recovered AC3 snapshot."""
+"""Apply diagnostics, D3D11/DXGI, and D3DCompile patches to the recovered AC3 snapshot."""
 
 import sys
 from pathlib import Path
@@ -337,6 +337,24 @@ replace_once(
 bridge = "gfx/d3d11/d3d11_bridge.cpp"
 replace_once(
     bridge,
+    "std::map<PrivateDataKey, PrivateDataValue> g_device_private_data;\n",
+    "std::map<PrivateDataKey, PrivateDataValue> g_device_private_data;\n"
+    "struct GuestMapping {\n"
+    "    uint32_t context_guest;\n"
+    "    uint32_t resource_guest;\n"
+    "    uint32_t subresource;\n"
+    "    uint32_t guest_data;\n"
+    "    uint32_t size;\n"
+    "    D3D11_MAP map_type;\n"
+    "    ID3D11DeviceContext *context;\n"
+    "    ID3D11Resource *resource;\n"
+    "    void *native_data;\n"
+    "};\n"
+    "std::vector<GuestMapping> g_mapped_resources;\n",
+    "std::vector<GuestMapping> g_mapped_resources;",
+)
+replace_once(
+    bridge,
     "    3, 14, 11, 19, 18, 43, 223, 7, 11, 10, 8, 7, 7, 9, 9\n",
     "    3, 14, 11, 19, 18, 14, 43, 223, 7, 11, 10, 8, 7, 7, 9, 9\n",
     "3, 14, 11, 19, 18, 14, 43",
@@ -410,6 +428,295 @@ replace_once(
     "3, 14, 11, 19, 18, 14, 43",
 )
 
+d3d11_helpers = r'''HRESULT write_resource_desc(ID3D11Resource *resource, uint32_t output)
+{
+    D3D11_RESOURCE_DIMENSION dimension;
+    if (!resource || !output)
+        return E_POINTER;
+    resource->GetType(&dimension);
+
+    switch (dimension) {
+    case D3D11_RESOURCE_DIMENSION_BUFFER: {
+        if (!guest_range_valid(output, 24))
+            return E_INVALIDARG;
+        D3D11_BUFFER_DESC desc{};
+        static_cast<ID3D11Buffer *>(resource)->GetDesc(&desc);
+        const uint32_t fields[] = {
+            desc.ByteWidth, desc.Usage, desc.BindFlags, desc.CPUAccessFlags,
+            desc.MiscFlags, desc.StructureByteStride
+        };
+        for (uint32_t i = 0; i < 6; i++)
+            wr32(output + i * 4, fields[i]);
+        return S_OK;
+    }
+    case D3D11_RESOURCE_DIMENSION_TEXTURE1D: {
+        if (!guest_range_valid(output, 32))
+            return E_INVALIDARG;
+        D3D11_TEXTURE1D_DESC desc{};
+        static_cast<ID3D11Texture1D *>(resource)->GetDesc(&desc);
+        const uint32_t fields[] = {
+            desc.Width, desc.MipLevels, desc.ArraySize, desc.Format, desc.Usage,
+            desc.BindFlags, desc.CPUAccessFlags, desc.MiscFlags
+        };
+        for (uint32_t i = 0; i < 8; i++)
+            wr32(output + i * 4, fields[i]);
+        return S_OK;
+    }
+    case D3D11_RESOURCE_DIMENSION_TEXTURE2D: {
+        if (!guest_range_valid(output, 44))
+            return E_INVALIDARG;
+        D3D11_TEXTURE2D_DESC desc{};
+        static_cast<ID3D11Texture2D *>(resource)->GetDesc(&desc);
+        const uint32_t fields[] = {
+            desc.Width, desc.Height, desc.MipLevels, desc.ArraySize, desc.Format,
+            desc.SampleDesc.Count, desc.SampleDesc.Quality, desc.Usage,
+            desc.BindFlags, desc.CPUAccessFlags, desc.MiscFlags
+        };
+        for (uint32_t i = 0; i < 11; i++)
+            wr32(output + i * 4, fields[i]);
+        return S_OK;
+    }
+    case D3D11_RESOURCE_DIMENSION_TEXTURE3D: {
+        if (!guest_range_valid(output, 36))
+            return E_INVALIDARG;
+        D3D11_TEXTURE3D_DESC desc{};
+        static_cast<ID3D11Texture3D *>(resource)->GetDesc(&desc);
+        const uint32_t fields[] = {
+            desc.Width, desc.Height, desc.Depth, desc.MipLevels, desc.Format,
+            desc.Usage, desc.BindFlags, desc.CPUAccessFlags, desc.MiscFlags
+        };
+        for (uint32_t i = 0; i < 9; i++)
+            wr32(output + i * 4, fields[i]);
+        return S_OK;
+    }
+    default:
+        return DXGI_ERROR_UNSUPPORTED;
+    }
+}
+
+HRESULT mapped_resource_size(ID3D11Resource *resource, UINT subresource,
+                             const D3D11_MAPPED_SUBRESOURCE &mapped,
+                             uint32_t *size)
+{
+    D3D11_RESOURCE_DIMENSION dimension;
+    uint64_t bytes = 0;
+
+    if (!resource || !size || !mapped.pData)
+        return E_INVALIDARG;
+    resource->GetType(&dimension);
+    switch (dimension) {
+    case D3D11_RESOURCE_DIMENSION_BUFFER: {
+        D3D11_BUFFER_DESC desc{};
+        static_cast<ID3D11Buffer *>(resource)->GetDesc(&desc);
+        bytes = desc.ByteWidth;
+        break;
+    }
+    case D3D11_RESOURCE_DIMENSION_TEXTURE1D:
+        bytes = mapped.DepthPitch ? mapped.DepthPitch : mapped.RowPitch;
+        break;
+    case D3D11_RESOURCE_DIMENSION_TEXTURE2D:
+        bytes = mapped.DepthPitch;
+        break;
+    case D3D11_RESOURCE_DIMENSION_TEXTURE3D: {
+        D3D11_TEXTURE3D_DESC desc{};
+        static_cast<ID3D11Texture3D *>(resource)->GetDesc(&desc);
+        if (!desc.MipLevels || !mapped.DepthPitch || subresource >= desc.MipLevels)
+            return E_INVALIDARG;
+        UINT mip = std::min(subresource, 31u);
+        UINT depth = std::max(1u, desc.Depth >> mip);
+        bytes = static_cast<uint64_t>(mapped.DepthPitch) * depth;
+        break;
+    }
+    default:
+        return DXGI_ERROR_UNSUPPORTED;
+    }
+
+    if (!bytes)
+        return E_FAIL;
+    if (bytes > UINT32_MAX)
+        return E_OUTOFMEMORY;
+    *size = static_cast<uint32_t>(bytes);
+    return S_OK;
+}
+
+'''
+replace_once(
+    bridge,
+    "uint32_t invoke(uint32_t kind, uint32_t method, GuestObject &object, const uint32_t *args, uint32_t *argument_count) {\n",
+    d3d11_helpers
+    + "uint32_t invoke(uint32_t kind, uint32_t method, GuestObject &object, const uint32_t *args, uint32_t *argument_count) {\n",
+    "HRESULT mapped_resource_size",
+)
+
+context_methods = r'''    case AC_D3D11_CONTEXT:
+        if (method == 14) {
+            *argument_count = 6;
+            if (!args[1] || !args[5] || !guest_range_valid(args[5], 12))
+                return E_POINTER;
+            std::memset(G2H(args[5]), 0, 12);
+
+            auto resource_it = g_objects.find(args[1]);
+            if (resource_it == g_objects.end()
+                    || resource_it->second.kind != AC_D3D11_RESOURCE)
+                return E_INVALIDARG;
+            for (const GuestMapping &mapping : g_mapped_resources) {
+                if (mapping.context_guest == object.guest
+                        && mapping.resource_guest == args[1]
+                        && mapping.subresource == args[2]) {
+                    TM_WARN("D3D11 Map called twice without Unmap: resource=%08X subresource=%u",
+                            args[1], args[2]);
+                    return DXGI_ERROR_INVALID_CALL;
+                }
+            }
+
+            ID3D11Resource *resource = nullptr;
+            HRESULT hr = unwrap_interface(args[1], &resource);
+            if (FAILED(hr))
+                return hr;
+            auto *context = static_cast<ID3D11DeviceContext *>(object.native);
+            D3D11_MAPPED_SUBRESOURCE native_mapped{};
+            D3D11_MAP map_type = static_cast<D3D11_MAP>(args[3]);
+            hr = context->Map(resource, args[2], map_type, args[4], &native_mapped);
+            if (FAILED(hr)) {
+                resource->Release();
+                return hr;
+            }
+
+            uint32_t size = 0;
+            hr = mapped_resource_size(resource, args[2], native_mapped, &size);
+            if (FAILED(hr) || !g_allocate_guest || !g_free_guest) {
+                context->Unmap(resource, args[2]);
+                resource->Release();
+                if (FAILED(hr))
+                    TM_WARN("D3D11 Map cannot stage resource=%08X subresource=%u hr=%08X",
+                            args[1], args[2], static_cast<uint32_t>(hr));
+                return FAILED(hr) ? hr : E_FAIL;
+            }
+
+            uint32_t guest_data = g_allocate_guest(size);
+            if (!guest_data) {
+                context->Unmap(resource, args[2]);
+                resource->Release();
+                return E_OUTOFMEMORY;
+            }
+            if (map_type != D3D11_MAP_WRITE_DISCARD)
+                std::memcpy(G2H(guest_data), native_mapped.pData, size);
+            else
+                std::memset(G2H(guest_data), 0, size);
+
+            GuestMapping mapping{
+                object.guest, args[1], args[2], guest_data, size, map_type,
+                context, resource, native_mapped.pData
+            };
+            try {
+                g_mapped_resources.push_back(mapping);
+            } catch (const std::bad_alloc &) {
+                g_free_guest(guest_data);
+                context->Unmap(resource, args[2]);
+                resource->Release();
+                return E_OUTOFMEMORY;
+            }
+            context->AddRef();
+            wr32(args[5], guest_data);
+            wr32(args[5] + 4, native_mapped.RowPitch);
+            wr32(args[5] + 8, native_mapped.DepthPitch);
+            return S_OK;
+        }
+        if (method == 15) {
+            *argument_count = 3;
+            auto mapping_it = std::find_if(g_mapped_resources.begin(),
+                    g_mapped_resources.end(), [&](const GuestMapping &mapping) {
+                        return mapping.context_guest == object.guest
+                                && mapping.resource_guest == args[1]
+                                && mapping.subresource == args[2];
+                    });
+            if (mapping_it == g_mapped_resources.end()) {
+                TM_WARN("D3D11 Unmap without a guest Map: resource=%08X subresource=%u",
+                        args[1], args[2]);
+                return 0;
+            }
+
+            GuestMapping mapping = *mapping_it;
+            if (mapping.map_type != D3D11_MAP_READ)
+                std::memcpy(mapping.native_data, G2H(mapping.guest_data), mapping.size);
+            mapping.context->Unmap(mapping.resource, mapping.subresource);
+            g_free_guest(mapping.guest_data);
+            mapping.resource->Release();
+            mapping.context->Release();
+            g_mapped_resources.erase(mapping_it);
+            return 0;
+        }
+        if (method == 3) {
+            *argument_count = 2;
+            if (!args[1]) return 0;
+            ID3D11Device *device = nullptr;
+            static_cast<ID3D11DeviceContext *>(object.native)->GetDevice(&device);
+            uint32_t guest = wrap_native(device, AC_D3D11_DEVICE);
+            wr32(args[1], guest);
+            return 0;
+        }
+        break;
+'''
+replace_once(
+    bridge,
+    "    case AC_D3D11_CONTEXT:\n"
+    "        if (method == 3) {\n"
+    "            *argument_count = 2;\n"
+    "            if (!args[1]) return 0;\n"
+    "            ID3D11Device *device = nullptr;\n"
+    "            static_cast<ID3D11DeviceContext *>(object.native)->GetDevice(&device);\n"
+    "            uint32_t guest = wrap_native(device, AC_D3D11_DEVICE);\n"
+    "            wr32(args[1], guest);\n"
+    "            return 0;\n"
+    "        }\n"
+    "        break;\n",
+    context_methods,
+    "D3D11 Map called twice without Unmap",
+)
+
+resource_methods = r'''        if (kind == AC_D3D11_RESOURCE && method >= 7 && method <= 10) {
+            *argument_count = method == 9 ? 1 : 2;
+            ID3D11Resource *resource = nullptr;
+            HRESULT hr = unwrap_interface(args[0], &resource);
+            if (FAILED(hr))
+                return hr;
+            if (method == 7) {
+                if (!args[1] || !guest_range_valid(args[1], sizeof(uint32_t))) {
+                    resource->Release();
+                    return E_POINTER;
+                }
+                D3D11_RESOURCE_DIMENSION dimension;
+                resource->GetType(&dimension);
+                wr32(args[1], static_cast<uint32_t>(dimension));
+                resource->Release();
+                return 0;
+            }
+            if (method == 8) {
+                resource->SetEvictionPriority(args[1]);
+                resource->Release();
+                return 0;
+            }
+            if (method == 9) {
+                UINT priority = resource->GetEvictionPriority();
+                resource->Release();
+                return priority;
+            }
+            hr = write_resource_desc(resource, args[1]);
+            resource->Release();
+            return hr;
+        }
+
+'''
+replace_once(
+    bridge,
+    "        ID3D11DeviceChild *child = nullptr;\n"
+    "        if (method >= 3 && method <= 6) {\n",
+    resource_methods
+    + "        ID3D11DeviceChild *child = nullptr;\n"
+    "        if (method >= 3 && method <= 6) {\n",
+    "kind == AC_D3D11_RESOURCE && method >= 7",
+)
+
 cpu = "jit/src/cpu.rs"
 replace_once(
     cpu,
@@ -464,12 +771,27 @@ replace_once(
 )
 
 activity = "android/app/src/main/java/ch/plum/ac2recomp/MainActivity.java"
+replace_once(
+    activity,
+    "    static final int REQ_TREE = 11, REQ_ZIP = 12, REQ_MOD_FILE = 13, REQ_MOD_FOLDER = 14;\n",
+    "    static final int REQ_TREE = 11, REQ_ZIP = 12, REQ_MOD_FILE = 13, REQ_MOD_FOLDER = 14;\n"
+    "    static final int REQ_EXPORT_FULL_DIAGNOSTICS = 15;\n"
+    "    private static final long MAX_CLIPBOARD_DIAGNOSTICS_BYTES = 512L * 1024L;\n",
+    "REQ_EXPORT_FULL_DIAGNOSTICS = 15",
+)
 full_diag_labels = {
     "values": "COPY FULL DIAGNOSTICS",
     "values-de": "VOLLDIAGNOSE KOPIEREN",
     "values-fr": "COPIER LE RAPPORT COMPLET",
     "values-it": "COPIA DIAGNOSTICA COMPLETA",
     "values-es": "COPIAR DIAGNÓSTICO COMPLETO",
+}
+save_full_diag_labels = {
+    "values": "SAVE FULL DIAGNOSTICS (FILE)",
+    "values-de": "VOLLDIAGNOSE SPEICHERN (DATEI)",
+    "values-fr": "ENREGISTRER LE RAPPORT COMPLET",
+    "values-it": "SALVA DIAGNOSTICA COMPLETA",
+    "values-es": "GUARDAR DIAGNÓSTICO COMPLETO",
 }
 for directory, label in full_diag_labels.items():
     replace_once(
@@ -478,6 +800,64 @@ for directory, label in full_diag_labels.items():
         f'    <string name="btn_copy_full_diagnostics">"{label}"</string>\n'
         '    <string name="btn_copy_last_diagnostics">',
         'name="btn_copy_full_diagnostics"',
+    )
+for directory, label in save_full_diag_labels.items():
+    replace_once(
+        f"android/app/src/main/res/{directory}/strings.xml",
+        '    <string name="btn_copy_last_diagnostics">',
+        f'    <string name="btn_save_full_diagnostics">"{label}"</string>\n'
+        '    <string name="btn_copy_last_diagnostics">',
+        'name="btn_save_full_diagnostics"',
+    )
+diagnostic_export_strings = {
+    "values": (
+        "Saving diagnostics file…",
+        "Full diagnostics file saved.",
+        "Could not save diagnostics file: %1$s",
+        "No saved diagnostic files were found.",
+        "This report is too large for the clipboard. Use SAVE FULL DIAGNOSTICS (FILE).",
+    ),
+    "values-de": (
+        "Diagnosedatei wird gespeichert …",
+        "Vollständige Diagnosedatei gespeichert.",
+        "Diagnosedatei konnte nicht gespeichert werden: %1$s",
+        "Keine gespeicherten Diagnose-Dateien gefunden.",
+        "Der Bericht ist zu groß für die Zwischenablage. Verwende VOLLDIAGNOSE SPEICHERN (DATEI).",
+    ),
+    "values-fr": (
+        "Enregistrement du fichier de diagnostic…",
+        "Fichier de diagnostic complet enregistré.",
+        "Impossible d’enregistrer le diagnostic : %1$s",
+        "Aucun fichier de diagnostic enregistré.",
+        "Rapport trop volumineux pour le presse-papiers. Utilisez ENREGISTRER LE RAPPORT COMPLET.",
+    ),
+    "values-it": (
+        "Salvataggio del file diagnostico…",
+        "File diagnostico completo salvato.",
+        "Impossibile salvare il file diagnostico: %1$s",
+        "Nessun file diagnostico salvato trovato.",
+        "Rapporto troppo grande per gli appunti. Usa SALVA DIAGNOSTICA COMPLETA.",
+    ),
+    "values-es": (
+        "Guardando el archivo de diagnóstico…",
+        "Archivo de diagnóstico completo guardado.",
+        "No se pudo guardar el archivo de diagnóstico: %1$s",
+        "No se encontraron archivos de diagnóstico guardados.",
+        "El informe es demasiado grande para el portapapeles. Usa GUARDAR DIAGNÓSTICO COMPLETO.",
+    ),
+}
+for directory, messages in diagnostic_export_strings.items():
+    exporting, exported, failed, empty, too_large = messages
+    replace_once(
+        f"android/app/src/main/res/{directory}/strings.xml",
+        '    <string name="diag_copy_failed">',
+        f'    <string name="diag_exporting">"{exporting}"</string>\n'
+        f'    <string name="diag_exported">"{exported}"</string>\n'
+        f'    <string name="diag_export_failed">"{failed}"</string>\n'
+        f'    <string name="diag_export_empty">"{empty}"</string>\n'
+        f'    <string name="diag_clipboard_too_large">"{too_large}"</string>\n'
+        '    <string name="diag_copy_failed">',
+        'name="diag_exporting"',
     )
 launcher = "android/app/src/main/java/ch/plum/ac2recomp/Launcher.java"
 launcher_path = root / launcher
@@ -498,10 +878,24 @@ if "act.copyDiagnostics()" not in launcher_content:
     launcher_path.write_text(launcher_content)
 replace_once(
     launcher,
+    "        panel.addView(button(S.t(R.string.btn_copy_full_diagnostics), false, x -> act.copyLastDiagnostics()));\n",
+    "        panel.addView(button(S.t(R.string.btn_copy_full_diagnostics), false, x -> act.copyLastDiagnostics()));\n"
+    "        panel.addView(button(S.t(R.string.btn_save_full_diagnostics), false, x -> act.saveFullDiagnostics()));\n",
+    "act.saveFullDiagnostics()",
+)
+replace_once(
+    launcher,
     "        void copyLog();\n",
     "        void copyLog();\n"
     "        void copyDiagnostics();\n",
     "void copyDiagnostics();",
+)
+replace_once(
+    launcher,
+    "        void copyLastDiagnostics();\n",
+    "        void copyLastDiagnostics();\n"
+    "        void saveFullDiagnostics();\n",
+    "void saveFullDiagnostics();",
 )
 replace_once(
     activity,
@@ -524,6 +918,19 @@ replace_once(
 )
 replace_once(
     activity,
+    "            @Override public void copyLastDiagnostics() {\n"
+    "                copyLastDiagnosticsToClipboard();\n"
+    "            }\n",
+    "            @Override public void copyLastDiagnostics() {\n"
+    "                copyLastDiagnosticsToClipboard();\n"
+    "            }\n"
+    "            @Override public void saveFullDiagnostics() {\n"
+    "                createFullDiagnosticsDocument();\n"
+    "            }\n",
+    "@Override public void saveFullDiagnostics()",
+)
+replace_once(
+    activity,
     "        root.addView(copyDiagnostics, new LinearLayout.LayoutParams(\n"
     "                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));\n",
     "        root.addView(copyDiagnostics, new LinearLayout.LayoutParams(\n"
@@ -541,6 +948,26 @@ replace_once(
     "        root.addView(copyFullDiagnostics, new LinearLayout.LayoutParams(\n"
     "                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));\n",
     "copyFullDiagnostics.setOnClickListener",
+)
+replace_once(
+    activity,
+    "        root.addView(copyFullDiagnostics, new LinearLayout.LayoutParams(\n"
+    "                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));\n",
+    "        root.addView(copyFullDiagnostics, new LinearLayout.LayoutParams(\n"
+    "                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));\n"
+    "        Button saveFullDiagnostics = new Button(this);\n"
+    "        saveFullDiagnostics.setText(S.t(R.string.btn_save_full_diagnostics));\n"
+    "        saveFullDiagnostics.setAllCaps(false);\n"
+    "        saveFullDiagnostics.setTextSize(12);\n"
+    "        saveFullDiagnostics.setMinHeight(0);\n"
+    "        saveFullDiagnostics.setMinimumHeight(0);\n"
+    "        saveFullDiagnostics.setMinWidth(0);\n"
+    "        saveFullDiagnostics.setPadding(buttonPad, buttonPad / 2, buttonPad, buttonPad / 2);\n"
+    "        saveFullDiagnostics.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);\n"
+    "        saveFullDiagnostics.setOnClickListener(v -> createFullDiagnosticsDocument());\n"
+    "        root.addView(saveFullDiagnostics, new LinearLayout.LayoutParams(\n"
+    "                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));\n",
+    "saveFullDiagnostics.setOnClickListener",
 )
 replace_once(
     activity,
@@ -830,6 +1257,182 @@ replace_once(
     '                "Previous native crash context",\n'
     '                "Native runtime log",',
     '"Latest native crash context"',
+)
+replace_once(
+    activity,
+    '        File[] savedReports = {\n'
+    '                new File(files, "last_session_diag.txt"),\n'
+    '                new File(files, "previous_session_diag.txt"),\n'
+    '                new File(files, "last_process_exit.txt"),\n'
+    '                new File(files, "previous_process_exit.txt"),\n'
+    '                new File(files, "latest_crash_context.txt"),\n'
+    '                new File(files, "previous_crash_context.txt"),\n'
+    '                new File(userDir(), "ac2recomp.log"),\n'
+    '                new File(userDir(), "stderr.log")\n'
+    '        };\n'
+    '        String[] titles = {\n'
+    '                "Most recent session snapshot",\n'
+    '                "Previous session snapshot",\n'
+    '                "Most recent Android process exit",\n'
+    '                "Previous Android process exit",\n'
+    '                "Latest native crash context",\n'
+    '                "Previous native crash context",\n'
+    '                "Native runtime log",\n'
+    '                "Native stderr log"\n'
+    '        };\n',
+    "        File[] savedReports = savedDiagnosticFiles();\n"
+    "        String[] titles = savedDiagnosticTitles();\n",
+    "File[] savedReports = savedDiagnosticFiles();",
+)
+replace_once(
+    activity,
+    "    private void copyLastDiagnosticsToClipboard() {\n"
+    "        File files = getFilesDir();\n"
+    "        StringBuilder report = new StringBuilder();\n",
+    "    private void copyLastDiagnosticsToClipboard() {\n"
+    "        StringBuilder report = new StringBuilder();\n",
+    "File[] savedReports = savedDiagnosticFiles();",
+)
+activity_path = root / activity
+activity_content = activity_path.read_text()
+unused_clipboard_files = (
+    "    private void copyLastDiagnosticsToClipboard() {\n"
+    "        File files = getFilesDir();\n"
+)
+if unused_clipboard_files in activity_content:
+    if activity_content.count(unused_clipboard_files) != 1:
+        raise SystemExit(f"unexpected source in {activity_path}: duplicate clipboard setup")
+    activity_path.write_text(activity_content.replace(
+        unused_clipboard_files,
+        "    private void copyLastDiagnosticsToClipboard() {\n",
+        1,
+    ))
+diagnostic_file_helpers = r'''    private File[] savedDiagnosticFiles() {
+        File files = getFilesDir();
+        return new File[] {
+                new File(files, "last_session_diag.txt"),
+                new File(files, "previous_session_diag.txt"),
+                new File(files, "last_process_exit.txt"),
+                new File(files, "previous_process_exit.txt"),
+                new File(files, "latest_crash_context.txt"),
+                new File(files, "previous_crash_context.txt"),
+                new File(userDir(), "ac2recomp.log"),
+                new File(userDir(), "stderr.log")
+        };
+    }
+
+    private String[] savedDiagnosticTitles() {
+        return new String[] {
+                "Most recent session snapshot",
+                "Previous session snapshot",
+                "Most recent Android process exit",
+                "Previous Android process exit",
+                "Latest native crash context",
+                "Previous native crash context",
+                "Native runtime log",
+                "Native stderr log"
+        };
+    }
+
+'''
+replace_once(
+    activity,
+    "    private void copyLastDiagnosticsToClipboard() {\n",
+    diagnostic_file_helpers + "    private void copyLastDiagnosticsToClipboard() {\n",
+    "private File[] savedDiagnosticFiles()",
+)
+replace_once(
+    activity,
+    "        try {\n"
+    "            for (int i = 0; i < savedReports.length; i++) {\n",
+    "        long totalBytes = 0;\n"
+    "        for (File saved : savedReports) {\n"
+    "            if (saved.isFile()) totalBytes += saved.length();\n"
+    "        }\n"
+    "        if (totalBytes > MAX_CLIPBOARD_DIAGNOSTICS_BYTES) {\n"
+    "            Toast.makeText(this, R.string.diag_clipboard_too_large, Toast.LENGTH_LONG).show();\n"
+    "            return;\n"
+    "        }\n"
+    "        try {\n"
+    "            for (int i = 0; i < savedReports.length; i++) {\n",
+    "totalBytes > MAX_CLIPBOARD_DIAGNOSTICS_BYTES",
+)
+replace_once(
+    activity,
+    "        if (res != RESULT_OK || data == null || data.getData() == null) { launcher.showImport(); return; }\n",
+    "        if (req == REQ_EXPORT_FULL_DIAGNOSTICS) {\n"
+    "            if (res != RESULT_OK || data == null || data.getData() == null) return;\n"
+    "            Uri outUri = data.getData();\n"
+    "            launcher.setStatusNotice(S.t(R.string.diag_exporting));\n"
+    "            new Thread(() -> {\n"
+    "                String error = writeSavedDiagnosticsExport(outUri);\n"
+    "                ui.post(() -> launcher.setStatusNotice(error == null\n"
+    "                        ? S.t(R.string.diag_exported)\n"
+    "                        : S.f(R.string.diag_export_failed, error)));\n"
+    "            }, \"diagnostics-export\").start();\n"
+    "            return;\n"
+    "        }\n"
+    "        if (res != RESULT_OK || data == null || data.getData() == null) { launcher.showImport(); return; }\n",
+    "if (req == REQ_EXPORT_FULL_DIAGNOSTICS)",
+)
+full_diagnostics_export = r'''    private void createFullDiagnosticsDocument() {
+        String timestamp = new java.text.SimpleDateFormat(
+                "yyyyMMdd-HHmmss", java.util.Locale.US).format(new java.util.Date());
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_TITLE, "ac3-probe-full-diagnostics-" + timestamp + ".txt");
+        try {
+            startActivityForResult(intent, REQ_EXPORT_FULL_DIAGNOSTICS);
+        } catch (Exception e) {
+            launcher.setStatusNotice(S.f(R.string.no_picker, e.getMessage()));
+        }
+    }
+
+    private String writeSavedDiagnosticsExport(Uri uri) {
+        File[] sources = savedDiagnosticFiles();
+        String[] titles = savedDiagnosticTitles();
+        boolean found = false;
+        for (File source : sources)
+            if (source.isFile() && source.length() > 0) found = true;
+        if (!found)
+            return getString(R.string.diag_export_empty);
+
+        try {
+            java.io.OutputStream destination = getContentResolver().openOutputStream(uri, "wt");
+            if (destination == null)
+                return "The selected destination could not be opened.";
+            try (java.io.OutputStream output = destination) {
+                String header = "AC3 Probe full diagnostics\n" + buildIdentity() + "\n";
+                output.write(header.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                byte[] buffer = new byte[64 * 1024];
+                for (int i = 0; i < sources.length; i++) {
+                    File source = sources[i];
+                    if (!source.isFile() || source.length() == 0) continue;
+                    String section = "\n===== " + titles[i] + " =====\n";
+                    output.write(section.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    try (InputStream input = new java.io.FileInputStream(source)) {
+                        int count;
+                        while ((count = input.read(buffer)) != -1)
+                            output.write(buffer, 0, count);
+                    }
+                    output.write('\n');
+                }
+                output.flush();
+            }
+            return null;
+        } catch (IOException | SecurityException e) {
+            Log.e(TAG, "Could not export full diagnostics", e);
+            return e.getMessage() != null ? e.getMessage() : e.toString();
+        }
+    }
+
+'''
+replace_once(
+    activity,
+    "    void immersive() {\n",
+    full_diagnostics_export + "    void immersive() {\n",
+    "private String writeSavedDiagnosticsExport(Uri uri)",
 )
 
 vkd3d_source = r'''#include "tmrt.h"
@@ -1306,4 +1909,26 @@ replace_once(
     'cp -a /usr/include/spirv "$SPIRV_HEADERS/"\n'
     'export CPPFLAGS="-I$SPIRV_HEADERS"\n',
     "export CPPFLAGS=",
+)
+
+thread = "runtime/src/thread.c"
+replace_once(
+    thread,
+    "    if (tm_mem_init() != 0) return 90;\n"
+    "    tm_shims_register_all();\n"
+    "    if (tm_load_image(exe_path) != 0) return 91;\n",
+    "    if (tm_mem_init() != 0) return 90;\n"
+    "    /* Map fixed image ranges before shim registration allocates guest heap pages. */\n"
+    "    if (tm_load_image(exe_path) != 0) return 91;\n"
+    "    tm_shims_register_all();\n",
+    "    if (tm_load_image(exe_path) != 0) return 91;\n    tm_shims_register_all();",
+)
+replace_once(
+    thread,
+    "    if (tm_mem_init() != 0) return 90;\n"
+    "    if (tm_load_image(exe_path) != 0) return 91;\n",
+    "    if (tm_mem_init() != 0) return 90;\n"
+    "    /* Map fixed image ranges before shim registration allocates guest heap pages. */\n"
+    "    if (tm_load_image(exe_path) != 0) return 91;\n",
+    "Map fixed image ranges before shim registration",
 )
