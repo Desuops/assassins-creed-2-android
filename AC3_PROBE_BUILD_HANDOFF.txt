@@ -16,8 +16,10 @@ CURRENT PROJECT
   Assassin's Creed III PC game copy. This is not a playable port yet.
 - Do not commit or distribute game files, EXEs/DLLs, generated C, `work/`,
   `out/`, APKs, `.so` files, device logs, or build caches.
-- The source bundle contains project code and third-party source needed by
-  the build; it deliberately contains no game data or compiled build output.
+- The local source bundle preserves the current Android `jniLibs` `.so` files
+  and the optional Turnip `.so` as well as project and third-party source.
+  Those prebuilt libraries are for local preservation only, not for Git or
+  distribution. The bundle contains no game data, APK, or build cache.
 
 RESTORE AND BUILD
 -----------------
@@ -35,7 +37,8 @@ RESTORE AND BUILD
    never add them to Git.
 
 The outer source bundle contains the complete tracked project source plus the
-clean recovered AC3 source snapshot as `AC3_PROBE_RECOVERED_SOURCE.zip`.
+recovered AC3 source snapshot and selected runtime `.so` libraries as
+`AC3_PROBE_RECOVERED_SOURCE.zip`.
 The top-level build wrapper extracts that snapshot into ignored `work/`,
 applies `tools/patch_ac3_probe_diagnostics.py`, then invokes its Android
 build. The patcher is the durable source of probe-specific changes; when

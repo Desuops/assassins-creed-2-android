@@ -326,14 +326,15 @@ BUILD SOURCE RECOVERY BUNDLE
 ----------------------------
 `AC3_PROBE_BUILD_HANDOFF.txt` is a concise copy/paste continuation brief.
 `AC3_PROBE_SOURCE_BUNDLE.zip` packages the tracked project source together
-with a clean recovered AC3 source snapshot (`AC3_PROBE_RECOVERED_SOURCE.zip`)
-so the diagnostic build can be started without the original Git checkout.
-It is a local handoff artifact and is not committed: it contains vendored
-third-party source, while the repository's publication boundary is limited to
-the project's own code, tools, patches, and address-only catalogs. Carry the
-bundle separately from the pushed Git branch.
-The bundle excludes user game data, EXEs/DLLs, generated/build outputs,
-`work/`, `out/`, APKs, and native binaries. Extract it, enter
+with a recovered AC3 source snapshot (`AC3_PROBE_RECOVERED_SOURCE.zip`) and
+the current Android `jniLibs` libraries plus optional Turnip driver. This
+preserves the local runtime binaries as well as the sources. It remains a
+local handoff artifact and is not committed: it contains vendored third-party
+source and `.so` files, while the repository's publication boundary is
+limited to the project's own code, tools, patches, and address-only catalogs.
+Carry the bundle separately from the pushed Git branch.
+The bundle excludes user game data, EXEs/DLLs, generated/build caches,
+`work/`, `out/`, APKs, and temporary native build outputs. Extract it, enter
 `assassins-creed-2-android/`, then run:
 
   ./build.sh --ac3-probe ./AC3_PROBE_RECOVERED_SOURCE.zip
