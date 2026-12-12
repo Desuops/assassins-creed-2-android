@@ -1,0 +1,100 @@
+AC3 ANDROID DIAGNOSTIC PROBE - CONTINUATION HANDOFF
+===================================================
+
+Use this file with AC3_PROBE_SOURCE_BUNDLE.zip. It is intended as a
+copy/paste brief for another coding assistant and as instructions for
+rebuilding the diagnostic APK without the original Git checkout.
+The source bundle is a separate local handoff artifact; it is not committed
+because it contains vendored third-party source. Carry it separately from the
+Git branch.
+
+CURRENT PROJECT
+---------------
+- Project: Desuops/assassins-creed-2-android
+- Branch at handoff: ac3-probe-vkd3d-checkpoint
+- Goal: continue the Android ARM64 diagnostic probe for the user's own
+  Assassin's Creed III PC game copy. This is not a playable port yet.
+- Do not commit or distribute game files, EXEs/DLLs, generated C, `work/`,
+  `out/`, APKs, `.so` files, device logs, or build caches.
+- The source bundle contains project code and third-party source needed by
+  the build; it deliberately contains no game data or compiled build output.
+
+RESTORE AND BUILD
+-----------------
+1. Extract AC3_PROBE_SOURCE_BUNDLE.zip.
+2. Change to `assassins-creed-2-android/` inside the extracted folder.
+3. Build the diagnostic APK:
+
+       ./build.sh --ac3-probe ./AC3_PROBE_RECOVERED_SOURCE.zip
+
+   This requires Docker and network access for any pinned build dependencies
+   not included in the source snapshot. It does not require the user's game
+   files to compile. The user must supply their own legal AC3 data to run the
+   APK on a device.
+4. The build output and checksum are written under `out/`. Keep them local;
+   never add them to Git.
+
+The outer source bundle contains the complete tracked project source plus the
+clean recovered AC3 source snapshot as `AC3_PROBE_RECOVERED_SOURCE.zip`.
+The top-level build wrapper extracts that snapshot into ignored `work/`,
+applies `tools/patch_ac3_probe_diagnostics.py`, then invokes its Android
+build. The patcher is the durable source of probe-specific changes; when
+editing recovered files, reproduce each change there too.
+
+LATEST BLACK-FRAME INVESTIGATION
+--------------------------------
+The latest evidence is `ac3-probe-full-diagnostics-20261212-205554.txt`.
+It reports successful D3D11 Present and backbuffer-to-presenter blits, with
+no remaining `HLSL_IR_JUMP` warnings. The screen was still black. The log
+shows opaque-black backbuffer clears and Draw calls targeting the RTV, but
+does not read pixels back. Thus it does not establish whether Draw wrote
+visible pixels. Do not claim that the black-screen cause is fixed.
+
+The current source adds a one-frame D3D11 context trace in
+`gfx/d3d11/d3d11_bridge.cpp`, reproduced by
+`tools/patch_ac3_probe_diagnostics.py`. It starts after the first successful
+Present and ends at the next successful Present. It records call sequence,
+guest caller PC, context guest ID, method slot/name, known raw arguments,
+and up to four bound object IDs for common resource/RTV/vertex-buffer binds
+(including vertex strides and offsets). Unknown slots are identified without
+guessing their argument count. Capture is capped at 4096 calls; a warning
+marks truncation. CreateInputLayout calls are logged with bounded element
+descriptors. The trace is diagnostic only and does not change rendering.
+
+NEXT DEVICE CHECK
+-----------------
+After building and installing the diagnostic APK, reproduce the black
+screen and export a full diagnostic report. Confirm the report includes:
+
+  D3D11 frame trace started after successful Present
+  D3D11 frame trace #...
+  D3D11 frame trace ended before successful Present
+
+If the 4096-call warning appears, the capture is truncated. Share the report
+and screenshot. Compare call order, caller PCs, RTV bindings, shaders,
+resources, IA bindings, and Draw calls. Do not force
+ExecuteCommandList(restore=1), add a magenta clear, or make unrelated
+renderer changes without evidence from the trace.
+
+VALIDATION ALREADY PERFORMED
+----------------------------
+- `python3 -m py_compile` passed for the diagnostics patcher and vkd3d helper.
+- The diagnostics patcher ran twice against the recovered source tree.
+- The frame-trace helper matches the durable patcher and passes a standalone
+  C++17 syntax/format check with `-Werror=format`.
+- `git diff --check` passed.
+- No APK build or device run was performed after adding this trace.
+
+IMPORTANT FILES
+---------------
+- `AC3_PROBE_HANDOFF.txt`: chronological findings, decisions, and evidence.
+- `tools/build_ac3_probe.sh`: wrapper that accepts the recovered source ZIP.
+- `tools/patch_ac3_probe_diagnostics.py`: durable recovered-source patches.
+- `tools/patch_vkd3d_hlsl_sm4.py`: pinned vkd3d 1.4 HLSL jump fix helper.
+- `AC3_PROBE_RECOVERED_SOURCE.zip`: recovered project source snapshot in this
+  source bundle.
+- `tools/audit_clean_tree.py`: run before committing; keep its exclusions.
+
+Keep host/source verification separate from device verification. Continue
+from the latest supplied log; do not assume an APK in an older `out/` folder
+contains the new trace.

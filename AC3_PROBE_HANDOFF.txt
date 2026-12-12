@@ -1,5 +1,5 @@
 Assassin's Creed III Android Probe - Handoff
-Revision: 2026-12-11 17:54 UTC
+Revision: 2026-12-12 (after the 20:55 report and one-frame trace instrumentation)
 
 EVIDENCE LABELS USED BELOW
 -------------------------
@@ -8,30 +8,340 @@ EVIDENCE LABELS USED BELOW
 - LOCAL-ARTIFACT-VERIFIED: checked against ignored files in this Codespace,
   such as the recovered source tree, game executable, or APK. These files are
   not part of a normal clone.
-- PRIOR-REPORT SUMMARY: transcribed from the user's previously uploaded device
-  report as analyzed in the earlier conversation. The report itself is absent
-  from this workspace, so these values cannot be independently recounted here.
+- DEVICE-LOG VERIFIED: checked against the locally supplied diagnostic logs.
 - USER-REPORTED: information supplied by the user, not established by code.
 - UNKNOWN: no evidence in the checked files/report summary establishes it.
 
 READ THIS FIRST
 ---------------
-This is a factual handoff for continuing the AC3 diagnostic-probe work. The
-immediate engineering question is the latest game-side D3D11 context-pointer
-crash described below. Its root cause is not known and there is no confirmed
-playable build.
+The latest user-provided report is
+[ac3-probe-full-diagnostics-20261212-205554.txt]. It confirms that the
+vkd3d `HLSL_IR_JUMP` warnings are gone, but the output remains black. D3D11
+Present succeeds, game-backbuffer-to-presenter blits continue, the backbuffer
+is cleared opaque black, and Draw calls target its RTV. This still does not
+establish whether visible geometry or texture pixels reached the backbuffer.
+The source now includes a bounded trace of every D3D11 context call between
+the first and second successful Present, plus bounded CreateInputLayout
+descriptor logs. It has not been rebuilt or device-tested.
 
-The latest full diagnostics report was uploaded in an earlier conversation,
-not checked into Git. Its filename and findings are recorded below, but the
-report itself is not currently present in this workspace. If a new Copilot
-session cannot see the earlier attachment, re-upload that exact report before
-trying to independently verify the full log and register snapshot.
+The `8/7` bridge fatal was caused by a mismatch between the command-list
+object vtable's eight methods and the glue thunk count of seven. Both counts
+are now eight; the new report has no current-session occurrence of that fatal
+and logs successful command-list execution.
 
-The user previously asked to prefer a targeted fix over repeated, broader
-diagnostic updates. Do not add broad instrumentation or rebuild merely to
-repeat known information. First inspect the existing evidence and code; make a
-minimal fix only if the bad pointer's origin is established. Do not claim a
-device fix until a new APK is tested on the device.
+The new report records unimplemented ID3D11DeviceContext slots 27 (Begin),
+28 (End), 29 (GetData), and 53 (ClearDepthStencilView). The durable patcher
+and recovered source now forward these methods to the native D3D11 context,
+unwrapping asynchronous-query and depth-stencil-view interfaces. Patcher
+syntax, repeat-application/idempotence, and `git diff --check` passed; no
+native/APK build or device verification was run.
+
+The snapshot records 47 timeouts on guest TID 4140, guest function 0x00C30D20:
+each requests a 100-ms wait (diagnostic detail `0x64`) and returns ETIMEDOUT.
+The timeouts are spaced about 107 ms apart over the ~5.1-second snapshot
+window. This confirms a roughly 10-Hz timed polling loop, but not that it is
+the cause of the compiling overlay: the timed-out handle is not captured in
+that report. The durable patcher and recovered `k32_core.c` now add a
+generic-probe-only, once-per-second log of timed-out wait handles/count and
+current guest function, without changing wait behavior. Patcher syntax,
+idempotence, and
+`git diff --check` passed; no build was run.
+
+The 238 logged BC fallbacks sum to an estimated 119.5 MiB of RGBA payload
+versus about 18 MiB in their original BC block sizes, if every logged texture
+were simultaneously resident and without alignment overhead. This is an
+estimate, not measured GPU residency. The fallback currently decodes BC1/2/3
+to RGBA; a disk ETC2 cache alone would not reduce live texture memory. That
+would require an ETC2 transcode plus a native compressed Vulkan/DXVK texture
+path. No such cache or path has been implemented.
+
+PREVIOUS RUN AND PRESENT-COUNTER FIX
+------------------------------------
+The latest report,
+[ac3-probe-full-diagnostics-20261212-165950.txt], was built at 11:05 UTC.
+It shows 23,176 compiled functions, no current snapshot crash event, and no
+D3D11 COM-unimplemented/E_NOTIMPL markers. Its process exits are normal task
+removals. The runtime confirms D3D11 device creation and Draw/DrawIndexed
+activity, but had no D3D11 Present success trace.
+
+The app's black status/log overlay stays visible until `nativePresentCount()`
+becomes nonzero. That counter was incremented by the D3D9 frame path only;
+the AC3 probe uses D3D11, whose swap-chain `Present` did not update it. This
+explains why the app could keep covering the game even after D3D11 rendering
+started. The D3D11 path now increments the shared count only on `S_OK` and
+logs its first successful Present. The overlay should dismiss after that
+first successful D3D11 presentation. This is a source-level root-cause fix,
+not yet built or verified on device; if no successful Present occurs, the new
+log marker will help distinguish that renderer issue from the UI overlay bug.
+
+A top-right performance overlay is now added to the Android activity. It
+samples presented FPS, process PSS RAM, and process CPU as a percentage of
+total available core capacity once per second. GPU utilization is read only
+from common readable KGSL/Mali sysfs nodes; otherwise it explicitly displays
+`n/a` because Android has no portable public GPU-utilization API. No APK or
+native build was run. The durable patcher passed syntax, repeat-application,
+and whitespace checks.
+
+LATEST RUN AND VISIBILITY/PERFORMANCE FINDINGS
+----------------------------------------------
+The newest report,
+[ac3-probe-full-diagnostics-20261212-173140.txt], identifies build time
+11:46:09 UTC and 23,174 compiled / 0 cached functions. It contains a
+successful D3D11 Present (sync interval 1) and DrawIndexed activity, no
+current-snapshot crash, and normal task-removal exits. Thus the app is
+presenting frames; the full-screen startup diagnostics panel can still cover
+them if the saved `Protokoll beim Start` preference or `show_log` intent pins
+it. That same panel is layered above the touch gamepad.
+
+The UI now clears `overlayPinned` after the first successful frame and logs
+that it hid the startup diagnostics panel. This preserves startup logging
+while preventing it from permanently obscuring the game and touch controls.
+It is a source-level fix, not built or device-verified.
+
+Claude's note counts 2,729 `Presenter: Actual swap chain properties` blocks.
+They are not proof of one surface recreation per frame due to
+`VK_SUBOPTIMAL_KHR`: the native presenter source accepts SUBOPTIMAL as a
+successful acquire/present result. The report also contains two DXVK
+`Game: app_process64` startup markers; 2,728 property blocks occur after the
+second marker, and 2,745 `MakeWindowAssociation` warnings occur overall.
+These counts do show repeated swap-chain setup/reconfiguration activity, but
+the current log does not identify its caller or trigger.
+
+The durable patcher and recovered source now add rate-limited counts for
+guest `MakeWindowAssociation`/`CreateSwapChain` calls (including guest caller
+PC), DXVK swap-chain recreation reasons, and presenter setup. The verbose
+presenter-property dump and repeated `MakeWindowAssociation` warning are
+limited to the first three events and then every 100th event to avoid log
+spam. These diagnostics distinguish repeated guest chain creation from native
+presenter recovery on the next run; they do not yet fix the cause or establish
+that reconfiguration is responsible for the reported FPS drop. No APK/native
+build or device test was run.
+
+The 17:31 full diagnostics report is present locally as an untracked
+user-provided file. Preserve it as evidence; do not commit or delete it.
+
+PREVIOUS LOG (18:14): SUBOPTIMAL PRESENT RECREATION
+--------------------------------------------------
+The previous user-provided report is
+[ac3-probe-full-diagnostics-20261212-181413.txt]. It logs one guest
+`CreateSwapChain`, a first `DrawIndexed`, and repeated native D3D11 swap-chain
+recreations. Recreation #1 is `present-dirty` with `VK_SUCCESS`; subsequent
+`submission-error` recreations report `VK_SUBOPTIMAL_KHR`, reaching at least
+#1800 by frame 1816.
+
+`VK_SUBOPTIMAL_KHR` means the swap chain can still be used, not that submission
+failed. The presenter already accepts this status for image acquire/present,
+but `D3D11SwapChain::SynchronizePresent()` previously recreated the chain for
+every status except `VK_SUCCESS`. The recovered source and durable patcher now
+recreate only when the status is neither `VK_SUCCESS` nor
+`VK_SUBOPTIMAL_KHR`. This should stop the repeated recreation path evidenced
+in this report and its associated overhead; it is not proof that the black
+screen is fixed. The separate `present-dirty` recreation remains unchanged.
+
+The first Xbox-like layout used the standard XInput button masks and the
+game-specific actions (A=FEET, B=GENTLE, X=PUNCH, Y=HEAD; D-pad selects
+BLADE/FISTS/MEDS/SWORD).
+
+Validation: Python syntax checks passed; the durable patcher ran twice on the
+recovered tree with no second-pass changes; the TouchPad patch transformed a
+pristine uploaded Java source and was idempotent on repeat; `git diff --check`
+passed. No native build, APK build, or device test was run. Preserve the 18:14
+log as user-provided evidence.
+
+CURRENT LOG: PRESENT SUCCEEDS, CONTENT STILL BLACK
+--------------------------------------------------
+The newest report is
+[ac3-probe-full-diagnostics-20261212-184442.txt], accompanied by
+[Screenshot_20261212_185531_ch_plum_ac3probe_MainActivity.jpg]. It reports one
+guest `CreateSwapChain`, a D3D11 `Draw`, a successful `Present`, and later a
+`DrawIndexed`. It has no `VK_SUBOPTIMAL_KHR` submission-recreation loop; its
+only logged D3D11 recreation is `present-dirty` at frame 16 with
+`VK_SUCCESS`. The fix from the previous section stopped the evidenced
+recreation loop but did not make game pixels visible.
+
+Android layer inspection: `MainActivity` adds the `SurfaceView` first, then
+the touchpad, then an opaque black diagnostics `LinearLayout`. The poller
+hides that diagnostics view once the native present count becomes nonzero.
+The new screenshot shows the touchpad and performance text but no diagnostic
+panel; because that opaque panel is later in the view order and would cover
+the touchpad if visible, the panel is not covering the screenshot's black
+game area. The remaining black area is consistent with black `SurfaceView`
+content, not the startup overlay.
+
+Render-path inspection: `DxvkSwapchainBlitter::presentImage()` takes the
+presenter image as destination and the game backbuffer as source; the D3D11
+swapchain call supplies them in that order. `CopyResource`,
+`CopySubresourceRegion`, `ClearRenderTargetView`, and the previously fixed
+context slot 53 (`ClearDepthStencilView`, not `ClearState`) forward to native
+D3D11. The report has no D3D11 COM-unimplemented/E_NOTIMPL entries. The
+bridge does not implement context slot 57 (`ResolveSubresource`) or slot 110
+(`ClearState`), but neither appears as called in this report, so they are not
+established causes. Current logs do not identify which resource the indexed
+draw targets or whether the game backbuffer contains non-black pixels.
+
+The report also has repeated `fixme:write_sm4_block Unhandled instruction type
+HLSL_IR_JUMP` messages. They are suspicious shader-translation warnings, not
+proof that shader creation failed. The next-run trace now records rate-limited
+guest backbuffer/GetBuffer and RTV creation IDs, render-target bindings,
+draw/copy/clear calls, vertex/pixel shader creation HRESULTs, and the DXVK
+backbuffer-to-presenter image descriptors. This should distinguish a missing
+target bind/copy, failed shader creation, or a present-source issue without
+guessing. No pixel readback was added; a specific black-pixel root cause is
+still unconfirmed.
+
+Controller update: ABXY moved to the far right, the visible right stick moved
+left of ABXY, and both sticks and the D-pad were made more compact. The touch
+controls send the full XInput state through `nativePad` to `XInputGetState`:
+standard D-pad, Start/Back, L3/R3, LB/RB, ABXY masks; digital 0/255 trigger
+values; and signed left/right stick axes. RT is now momentary, and the right
+stick sends held analog deflection rather than a decaying swipe impulse.
+Game-specific face/D-pad action meanings remain unchanged.
+
+Validation: the patcher is syntax-checked and idempotent on the recovered
+source; the controller transform was exercised on a pristine uploaded
+TouchPad source and verified for layout, XInput masks/axes, momentary RT, and
+held right-stick axes. No native/APK build or device test was run.
+
+LATEST LOG: PRESENTS, BUT STILL BLACK
+-------------------------------------
+The newest user-provided report is
+[ac3-probe-full-diagnostics-20261212-194506.txt]. It confirms successful
+D3D11 `Present`, draw activity, and repeated blits from the game backbuffer
+to the presenter image, but the screenshot remains black. The opaque startup
+diagnostics panel is not visible in the screenshot, so it does not explain
+the black content. The report's appended reviewer comments are hypotheses,
+not independent evidence.
+
+The alleged `CopySubresourceRegion` guest-pointer bug is not present in the
+recovered bridge: context slot 46 validates the guest `D3D11_BOX` address,
+copies the structure into a native local, and passes that local pointer to
+DXVK. The log still does not prove pixel contents. The `HLSL_IR_JUMP` warnings
+come from the vkd3d HLSL-to-DXBC `D3DCompile` shim; they do not establish that
+the later native D3D11 shader creation failed. Successful shader creation
+HRESULTs are already logged, but the old report does not associate those
+warnings with individual compile results.
+
+One concrete bridge gap was found: context slot 48 (`UpdateSubresource`) had
+no explicit handler. The recovered bridge and durable patcher now forward it
+to the native context, including a validated/copy-marshaled optional
+`D3D11_BOX`, and log bounded call/pitch details. There is no evidence in this
+report that the game called this slot, so this is a completeness fix, not a
+confirmed black-frame cause. Successful D3D11 Map/Unmap operations now also
+produce rate-limited resource, subresource, map type, byte-size, and pitch
+logs, including whether Unmap completed its staging copy-back, to determine
+whether video/texture uploads use the existing staging path. The D3DCompile
+shim logs bounded compile results, output
+bytecode sizes, and diagnostic lengths without dumping shader source.
+
+Validation: Python syntax, two consecutive patcher runs on the recovered
+source tree, and `git diff --check` passed. A separate clean-source patcher
+check could not be completed because the local backup snapshot is incomplete
+(`jit/src/lib.rs` is absent); no claim is made that this check passed. No
+native/APK build or device run was performed. The black-frame cause remains
+unconfirmed; collect a new device report after externally rebuilding with
+these source changes.
+
+LATEST LOG: VKD3D HLSL JUMPS WERE DROPPED
+----------------------------------------
+The newest user-provided report is
+[ac3-probe-full-diagnostics-20261212-201913.txt]. It still shows a black
+screen despite successful D3D11 Present and continuous backbuffer-to-
+presenter blits. The log shows 21 successful `D3DCompile` calls, all
+`VSMain`/`vs_4_0`, alongside 22 `HLSL_IR_JUMP` FIXME messages. Shader object
+creation also reports successful HRESULTs; success did not mean the emitted
+DXBC contained all source control flow. However, the D3DCompile bytecode sizes
+(528-848 bytes) do not match the eight logged CreateVertexShader input sizes
+(568-1744 bytes), so the report does not prove those compiled blobs feed the
+shader objects used for the black frame.
+
+The vkd3d 1.4 archive used by the build was verified against its pinned SHA-
+256. Its `hlsl_sm4.c` writer handles IF/LOOP but has no `HLSL_IR_JUMP` case;
+the default branch only logs a FIXME and emits no instruction for that IR
+node. This is a real compiler correctness defect and a strong candidate for
+the black output, though the log alone cannot prove it is the sole cause.
+The durable patcher now installs `tools/patch_vkd3d_hlsl_sm4.py` into the
+recovered source and the vkd3d build script applies it to emit RET, BREAK,
+CONTINUE, and unconditional DISCARD instructions. The patch also remains
+limited to pinned vkd3d 1.4 source layout.
+
+The reviewer’s Map enum interpretation was reversed: D3D11 map type 4 is
+WRITE_DISCARD and type 5 is WRITE_NO_OVERWRITE. The existing Map path copies
+native mapped contents into the guest staging buffer for every type except
+WRITE_DISCARD, then copies guest data back on Unmap. Thus the suspected
+WRITE_NO_OVERWRITE zeroing is not supported by this source. The new report
+still has no `UpdateSubresource` calls, so that prior coverage addition is
+not implicated by this run.
+
+Validation: the source patch applied twice to the checksum-verified vkd3d
+1.4 archive and the resulting jump cases were inspected. The durable patcher
+ran twice on the recovered source tree; Python syntax and `git diff --check`
+passed. A host library build was attempted but could not configure because
+`flex` is not installed. No APK/device build or run was performed. Rebuild
+with the updated source and verify whether the warnings disappear and the
+first visible frame appears; if not, continue tracing actual shader bytecode
+association and texture/state bindings.
+
+LATEST LOG: SHADERS COMPILE, FRAME STILL BLACK
+---------------------------------------------
+The newest report is
+[ac3-probe-full-diagnostics-20261212-205554.txt] (build time 15:16:03 UTC).
+It has zero `HLSL_IR_JUMP` warnings, successful D3D11 Present calls, and
+repeated blits from the 1200x540 game backbuffer to the presenter. The
+swapchain is recreated at frame 16 for `present-dirty` (MAILBOX to FIFO).
+The report still shows an opaque-black backbuffer clear and Draw calls
+targeting its RTV; it does not read pixels back, so it cannot tell whether
+later draws wrote visible pixels. The one logged `ExecuteCommandList` uses
+`restore=0`; that is valid D3D11 usage and is not established as the cause.
+
+The appended reviewer analyses are hypotheses. The report's Map/Unmap totals
+are buffer-only (no texture maps), and it has no UpdateSubresource calls.
+Missing CreateInputLayout and input-binding trace lines in this old log mean
+those methods were not instrumented yet, not necessarily that the game
+omitted them. The HLSL jump fix removed its warnings but did not solve the
+visible output.
+
+The durable patcher and ignored recovered source now trace all D3D11 context
+invocations in the interval after the first successful Present and before
+the next successful Present. Each record includes ordered sequence number,
+guest caller PC, context guest ID, method slot/name, and raw arguments for
+known slots; unknown slots are identified without guessing their argument
+count. Common resource/sampler/constant-buffer/RTV/vertex-buffer binding
+calls also include the first four guest object IDs; vertex-buffer records
+include their strides and offsets. The trace stops after 4096 calls and
+explicitly logs truncation/end. It also logs the first eight CreateInputLayout
+calls and any failures (up to 16 elements each), including semantic address,
+format, slot, offset, classification, and step rate. This captures whether
+state-setting and draw calls occur in the same presented frame without
+changing render behavior. The trace is source- and patcher-verified only; no
+APK build or device run was performed.
+
+Next action: rebuild the diagnostic APK externally and capture a report that
+includes `D3D11 frame trace started`, the ordered frame-trace entries, and
+`D3D11 frame trace ended`. If the cap warning appears, the trace is incomplete.
+Use the call order and bound object IDs to narrow the issue; do not force
+`ExecuteCommandList(restore=1)` or add a magenta clear unless the trace
+supports a specific diagnostic experiment. No visible-frame fix is confirmed.
+
+BUILD SOURCE RECOVERY BUNDLE
+----------------------------
+`AC3_PROBE_BUILD_HANDOFF.txt` is a concise copy/paste continuation brief.
+`AC3_PROBE_SOURCE_BUNDLE.zip` packages the tracked project source together
+with a clean recovered AC3 source snapshot (`AC3_PROBE_RECOVERED_SOURCE.zip`)
+so the diagnostic build can be started without the original Git checkout.
+It is a local handoff artifact and is not committed: it contains vendored
+third-party source, while the repository's publication boundary is limited to
+the project's own code, tools, patches, and address-only catalogs. Carry the
+bundle separately from the pushed Git branch.
+The bundle excludes user game data, EXEs/DLLs, generated/build outputs,
+`work/`, `out/`, APKs, and native binaries. Extract it, enter
+`assassins-creed-2-android/`, then run:
+
+  ./build.sh --ac3-probe ./AC3_PROBE_RECOVERED_SOURCE.zip
+
+Docker and network access may be required for pinned build dependencies. Game
+files are not needed to compile, but the user's own AC3 data is needed to run
+the APK. The `.sha256` sidecar is the bundle integrity check. Keep APKs and
+device logs out of the bundle and repository.
 
 PURPOSE AND CURRENT SCOPE
 -------------------------
@@ -110,6 +420,97 @@ not device-tested after that local packaging step. The previous report's build
 metadata also says version 0.1.8, but the available evidence does not establish
 that the local APK bytes are identical to the APK used for that device run.
 
+PanVK trial removed:
+- The on-device PanVK run did load "PanVK FristOneRR v3.7.0" on Mali-G57 MC2,
+  but it reported `textureCompressionBC=0`, `geometryShader=0`, and only
+  D3D feature level 9_3. The System run reached feature level 10_0 and logged
+  238 successful BC texture fallbacks.
+- Both runs reached the same guest PC `0x008AAD3F` and faulted at guest VA 0.
+  PanVK did not avoid the crash and had worse reported feature support.
+- PanVK settings, loader changes, archive packaging, and staged binaries have
+  been removed. Auto (Turnip), Turnip, and System selection are retained.
+
+Winlator wrapper inspection:
+- The local wrapper-fristonerr.tzst archive is kept ignored at repository
+  root for reference, not packaged into the native Android APK.
+- Its ICD manifest points to libvulkan_wrapper.so. The wrapper exports Vulkan
+  ICD entry points and contains BCn emulation controls including
+  NO_BCN_EMULATION and FORCE_BCN_EMULATION; its companion libadrenotools.so
+  exports adrenotools_patch_bcn.
+- The wrapper depends on Linux/Winlator-side libraries including XCB, X11-XCB,
+  DRM, zlib/zstd, and Android shared-memory compatibility libraries. Those
+  dependencies are not part of this app's native Android Vulkan path, so this
+  package cannot be treated as a drop-in driver for the probe. Its BCn strings
+  explain the Winlator setting but do not establish native Android driver
+  feature support.
+
+PREVIOUS RUN: NO CRASH, WAIT/LOCK STALL
+--------------------------------
+- The 14:46 report was built at 09:06:05Z. Its snapshot says 21,833
+  functions compiled and 0 cached. Function totals vary by run and are not a
+  reliable progress measure by themselves.
+- Both recent process exits are status 0 with description `[REMOVE TASK]`.
+  The SIGSEGV/status 11 at guest PC 0x008AAC33 is retained crash context from
+  an earlier process, not a crash in these exits.
+- The runtime log confirms CopyResource, OMSetRenderTargets, Draw, three
+  CreateDeferredContext calls, and loading of `DataPC_DX11_WhiteRoom.forge`.
+  There are no `D3D11 COM unimplemented` or E_NOTIMPL entries. It also lacks
+  the first-success logs for FinishCommandList and ExecuteCommandList, so the
+  command-list fix has not been demonstrated on this run.
+- The report contains 107 non-owner leaves on 0x05E52974 from guest callsite
+  0x00484304. Disassembly shows this is the return from a task-completion
+  callback in the worker dispatch path; the outer dispatch also performs its
+  own lock release after invoking the callback.
+- The owner trace records Enter at 1->2 and Leave at 2->1 from callsites
+  0x0084C2F9 and 0x0084C487. The non-owner callback leaves were all previously
+  ignored by the runtime, so the task lock could retain an outstanding count.
+  Wine's implementation decrements RecursionCount without enforcing owner
+  identity. The runtime patch now follows that behavior only when the loaded
+  executable is not the supported AC2 Steam build, and still ignores an
+  unowned/zero-recursion leave. This is the first behavior-changing fix for
+  this lock stall; it has not been built or device-tested.
+- The report also contains 521 DXVK presenter-property blocks and 238 BC
+  texture fallback successes; these do not prove a visible frame.
+
+PREVIOUS RUN: COMMAND-LIST CRASH
+--------------------------------
+- The previous report recorded 21,768 functions compiled and showed first
+  CopyResource, OMSetRenderTargets, and Draw calls. It then reported a SIGSEGV
+  at guest PC 0x008AAC33 in guest function 0x008AABE0, faulting at guest_va=0,
+  with saved guest_eax=0x80004001 (E_NOTIMPL) and guest_edx=0.
+- That report logged unimplemented `ID3D11DeviceContext` slot 114 on deferred
+  context 0x02A9FCF0 and slot 58 on immediate context 0x02947070. They are
+  FinishCommandList and ExecuteCommandList. The durable patcher and recovered
+  source now validate and wrap the FinishCommandList output, forward
+  ExecuteCommandList, recognize the command-list IID, and implement
+  GetContextFlags.
+
+PREVIOUS CRASH INVESTIGATION (EARLIER LOGS AND LOCAL DISASSEMBLY)
+----------------------------------------------------------------
+- Both logs identify guest PC `0x008AAD3F`, host instruction `0xB86E482F`,
+  and a fault address equal to the guest mapping base (`guest_va=0`).
+- The executable instructions are `0x008AAD3C: mov eax,[ecx+8]` followed by
+  `0x008AAD3F: mov ecx,[eax]`. The live AArch64 faulting load uses zero as its
+  guest-address offset. The saved `guest_eax=0x02BB7800` is stale: the JIT
+  keeps guest GPRs in Cranelift values and does not spill them to the CPU
+  struct at every instruction.
+- The evidence establishes a null dereference while forwarding a D3D11 call;
+  it does not establish why `[ecx+8]` is null (or rule out a JIT lowering issue).
+  The crash occurs before the D3D11 bridge's `Map` handler, so implementing
+  that handler is not a fix. Do not add a generic null fallback or modify the
+  game executable without proving the pointer's source and expected behavior.
+- The System log also recorded two unimplemented `ID3D11Device` slot 27 calls
+  (callers `0x008B2550` and `0x007A20B0`). Slot 27 is
+  `CreateDeferredContext`; the bridge previously returned `E_NOTIMPL` without
+  creating or writing the requested context. This is a plausible cause of a
+  later null-context call, but the logs do not prove that either request
+  produced the object used at the crash.
+- The recovered bridge and durable patcher now implement slot 27: validate and
+  clear the output, call native `CreateDeferredContext`, wrap the result as an
+  `AC_D3D11_CONTEXT`, and log success/failure. This source-level change is not
+  device-verified. A new run must determine whether the crash advances; do not
+  claim a device fix until the user rebuilds and tests.
+
 The collaborator needs a clone of the pushed branch, the recovered project
 source ZIP/snapshot needed by the build, and their own legally obtained AC3 game
 files for device testing. Do not put game files, recovered executables, APKs,
@@ -145,91 +546,44 @@ MILESTONES AND CHANGES ALREADY MADE
 
 LATEST DEVICE AND LOG EVIDENCE
 ------------------------------
-Latest report discussed:
-  ac3-probe-full-diagnostics-20261211-202127.txt
+The recent user-provided logs are locally available under their filenames in
+this workspace. The 2026-12-11 report summary is historical and should not be
+confused with the 2026-12-12 runs.
 
-This is the user's uploaded report, not a file committed in the repository. It
-was not found anywhere in the workspace during this handoff revision.
-
-All numerical/device observations in this section are PRIOR-REPORT SUMMARY
-values carried forward from the earlier log review. Because the report itself
-is missing, they have not been independently recounted during this revision.
-Re-upload the exact report before treating these numbers as newly verified.
-
-Its app build metadata says version 0.1.8, build_utc
-2026-12-11T14:38:33Z. The latest snapshot reached 21,148 compiled functions
-(0 cached), a substantial increase over an earlier snapshot of 12,912
-compiled functions. The log shows the Uplay empty-list shim returning a non-null list
-pointer (02A9FFF0), confirming that this change was present in that run.
-
-Device/runtime facts reported:
-- System Vulkan driver, Vulkan 1.3.219.
-- Device RAM reported as 3642 MB; DXVK low-RAM mode reported a 512 MB
-  maxAvailableMemory setting.
-- Render resolution 1200x540 on a 1600x720 surface.
-- D3D11 selected feature level 10.0.
-- The game opened its window and began loading AC3 title-screen data.
-
-BC TEXTURES
------------
-The log contains 238 native "Cannot create texture" records: 186 BC1
-(DXGI_FORMAT 71), 1 BC2 (74), and 51 BC3 (77). The estimated full-mip
-RGBA8 storage for those descriptors is about 119.5 MiB. The native failure
-messages alone do not prove that the CPU fallback failed or that the device
-categorically lacks BC support; descriptor or creation constraints could also
-produce failures. The bridge logs decode and fallback-creation failures, but
-does not emit a dedicated success counter. No explicit fallback-failure
-message appears in this report, and execution progressed substantially farther.
-Fallback success is plausible, not confirmed by that log. The 119.5 MiB figure
-is an estimate from the descriptors and full-mip RGBA8 sizing, not a measured
-GPU allocation or resident-memory value.
+Both runs used the System/PanVK driver paths respectively and reached the game
+window. The System log records Vulkan 1.3.219, 3642 MB reported device RAM,
+1200x540 rendering on a 1600x720 surface, D3D feature level 10_0, and a
+successful BC fallback count of 238 (formats 71/74/77). PanVK was explicitly
+selected and loaded, but reported `textureCompressionBC=0`,
+`geometryShader=0`, and D3D feature level 9_3. Neither run establishes
+playability.
 
 LATEST CRASH
 ------------
-The latest process exit is SIGSEGV (signal 11); the report did not identify this
-as an Android LOW_MEMORY exit. That does not, by itself, prove memory pressure
-played no role. The report's crash fields were summarized as:
-- guest_pc 0x008AAD3F
-- guest_func 0x008B8AC0
-- guest_va 0
-- guest_eax 0x02BB7800
+Both logs record SIGSEGV at guest PC `0x008AAD3F`, with `guest_va=0` and
+`fault == guest_base`. The local AC3 executable has:
+- `0x008AAD3C: mov eax,[ecx+8]`
+- `0x008AAD3F: mov ecx,[eax]`
+- `0x008AAD54`: later lookup through `[ecx+0x38]` (D3D11 context slot 14/Map)
 
-The instruction sequence was checked against the local, user-provided
-ref/ac3/AC3SP.exe. At 0x008AAD30 the helper begins; at 0x008AAD3C it executes
-`mov eax, [ecx+8]`; at 0x008AAD3F it executes `mov ecx, [eax]`. Thus the
-reported guest PC is at the load of the object's vtable pointer through EAX.
-At 0x008AAD54, a later instruction loads a function pointer from
-`[ecx+0x38]`. A 0x38-byte offset is vtable entry 14 (0x38 / 4); the bridge
-patch dispatches D3D11 context method 14 to Map. The fault at 0x008AAD3F is
-therefore before the later slot-14 lookup and before a Map bridge call.
+The fault is before the Map bridge handler. Host instruction `0xB86E482F` is an
+AArch64 load using guest-memory base x1 and offset x14; x14 is zero in both
+records. The saved `guest_eax=0x02BB7800` is stale because the JIT keeps guest
+GPRs in Cranelift values and does not spill them to the CPU struct each guest
+instruction. Therefore that saved EAX value must not be used to infer the
+faulting address. The live host instruction and fault address establish a
+guest read at offset zero, but do not distinguish a null `[ecx+8]` field from a
+JIT lowering error.
 
-Important interpretation of the diagnostic fields: the crash handler added by
-tools/patch_ac3_probe_diagnostics.py records guest_va as the signal's host fault
-address minus the guest-memory base when the address lies in the mapped 4-GiB
-guest range. Therefore guest_va=0 means the fault translated to guest offset
-zero; it does not necessarily mean the process dereferenced host address NULL.
-Under this same code, guest_va=0xffffffffffffffff means the signal address was
-outside the mapped 4-GiB guest range. Read fault and guest_base as well as
-guest_va; do not infer them from guest_va alone.
-The same handler records guest EAX from the runtime's saved x86 register state.
-The faulting instruction uses EAX after the preceding mov eax, [ecx+8], but the
-summarized register value is 0x02BB7800 while the fault translated to guest
-offset zero. Those fields do not currently prove that the [ecx+8] value was
-zero. Re-check the exact crash line, host fault/guest_base, guest registers,
-and host_pc/host_insn from the original report before concluding which pointer
-was invalid.
+`guest_pc` is the current per-instruction x86 VA. `guest_func` is the runtime's
+separate `g_cur_func` field; it can differ and must not be treated as the PC.
+The cause of the null read remains unknown. Do not mask it with a generic
+fallback or modify the game executable. Trace the object field and call path
+before changing source.
 
-guest_pc and guest_func are different fields in the diagnostics: the patch
-stores the current guest x86 instruction VA into c_guest_pc as translated
-instructions execute; guest_func is printed from g_cur_func. The reported
-values 0x008AAD3F and 0x008B8AC0 are not an obvious same-function match. Do
-not treat guest_func as the PC or assume it is the containing function without
-checking the runtime's current-function/call context and the exact report.
-
-The leading investigation target is still the game-side object/value path
-through [ECX+8], but invalid wrapper state, object lifetime, or a mismatch in
-the crash snapshot are not yet distinguished. Trace the value and its
-provenance; do not assume the Map implementation itself caused this crash.
+The older report's crash at guest PC `0x005CEEAF` is a separate historical
+issue, not the current crash. Its reported Uplay overlapped-operation result
+path and the achievements empty-list fix must remain distinct.
 
 The report also retains the earlier crash context at guest PC 0x005CEEAF. The
 local PE was independently disassembled around this address. At 0x005CEE85,
@@ -239,8 +593,8 @@ uplay_r1_loader.dll!UPLAY_GetOverlappedOperationResult. After the call, the
 game reads its output at [EBP-4]; if that value is zero, it branches to
 0x005CEEA1, loads EDX from [EDI+0x50] at 0x005CEEA7, then dereferences [EDX]
 at 0x005CEEAF. If [EDI+0x50] is zero, that instruction would access guest
-offset zero. The exact saved EDX/EDI values from the absent report are needed
-to confirm that this is what happened in that run.
+offset zero. The exact saved EDX/EDI values from the older, unavailable report
+are needed to confirm that this is what happened in that run.
 
 In the current ignored recovered source tree,
 shim_UPLAY_GetOverlappedOperationResult (runtime/src/misc.c:519-523) writes
@@ -250,61 +604,56 @@ connection, but does not prove root cause or the expected Uplay semantics.
 Keep this path distinct from the UPLAY_ACH_GetAchievements empty-list fix; do
 not claim the achievements change fixes this separate call.
 
-Other D3D11 context calls remain logged as unimplemented, notably slots 46
-(CopySubresourceRegion), 47 (CopyResource), and 50 (ClearRenderTargetView).
-They may become relevant later, but the latest crash occurs earlier at the
-game-side object-vtable load, before the later Map slot lookup.
+The older reports also logged D3D11 context slots 46, 47, and 50 as
+unimplemented. These were subsequently implemented together with the other
+methods observed missing in the latest run; device verification is pending.
 
 RECOMMENDED NEXT STEPS
 ----------------------
-1. Inspect the game-side object at the latest crash and determine what
-   [ECX+8] should contain; compare it to the guest context address written by
-   D3D11CreateDevice/GetImmediateContext.
-2. Verify guest vtable contents and the context object's lifetime/identity
-   without changing the game executable or adding broad logging.
-3. If a fix is made, keep it in tools/patch_ac3_probe_diagnostics.py so it is
-   reproducible from the recovered source snapshot.
-4. Run targeted syntax/build checks, rebuild the diagnostic APK, and have the
-   user test it on-device. Record whether the crash advances and the new guest
-   PC/function.
-5. Continue implementing D3D11 methods only when evidence shows they are the
-   next blocker; keep host-verified and device-verified results distinct.
+1. Keep PanVK removed and use the normal System driver for the next run.
+2. The user builds and tests the APK; do not build it in this workspace.
+   Verify that the startup diagnostics panel clears after the first D3D11
+   Present and the touchpad is visible. If the pad remains absent, check the
+   `Touch-Steuerung` setting (set to `on` for a forced virtual pad).
+3. If FPS remains low, inspect the rate-limited `DXGI CreateSwapChain` and
+   `D3D11 swap-chain recreate` entries to identify the repeated setup trigger.
+   Keep the command-list thunk count at 8 and non-owner critical-section
+   decrement confined to generic-probe mode.
+4. Keep host/source verification separate from device results and report the
+   next guest PC/function count if a crash or stall changes.
 
 DO NOT OVERSTATE
 ---------------
-- 21,148 compiled functions is meaningful progress, not proof of playable
-  gameplay.
-- The latest crash is not proven to be a Mali BC-format problem; the failing
+- The previous report's 23,176 compiled functions and D3D11 Draw activity are
+  not proof of a visible frame or playable gameplay.
+- The earlier crash is not proven to be a Mali BC-format problem; the failing
   instruction is in a game-side helper before its later Map-slot lookup.
-- The BC fallback code is present, but success in this run is unproven; there
-  is no explicit success counter.
+- The System log confirms 238 BC texture fallback successes, not that every
+  texture loaded or that rendering is correct.
 - Winlator capability does not guarantee identical native Android driver
   capabilities.
-- The latest APK rebuild was archive/checksum-verified but has not been tested
-  on the device after that rebuild.
+- The 16:59 report logs command-list success and non-owner leave decrements,
+  but still has repeated synchronization timeouts. It opens Bink assets and
+  plays audio, but this does not prove video decoding/presentation. The D3D11
+  present-count fix and performance overlay passed source/patcher checks but
+  have not been built or device-tested.
 
 DETAILED CONTINUATION GUIDE
 --------------------------
-1. If the original uploaded report is not visible in the new Copilot session,
-   ask the user to attach
-   ac3-probe-full-diagnostics-20261211-202127.txt. Do not ask for a broader
-   diagnostic update as the first step; this exact report contains the existing
-   crash record and runtime state. The file is not tracked in this repository.
-2. Read the full latest-crash record, including signal, fault, guest_base,
-   guest_va, guest_func, guest_pc, guest_eax/ecx/edx/ebx/esi/edi/ebp/esp,
-   host_pc, and host_insn. Do not rely only on a copied summary of guest_va and
-   EAX. The code defines guest_va as an offset into the guest mapping, not a raw
-   process pointer.
-3. Confirm whether the guest register snapshot is consistent with the guest
-   instruction at guest_pc. At 0x008AAD3F the instruction is
-   `mov ecx, [eax]`; EAX was loaded from `[ecx+8]` one instruction earlier.
-   The summarized `guest_eax=0x02BB7800` and `guest_va=0` need reconciliation.
-   Also compare guest_pc to guest_func; these are logged from different fields.
+1. Use the local 17:31 2026-12-12 report for the next comparison; preserve it
+   as untracked user evidence. Ask for a new report only after the user runs
+   the updated build.
+2. The current record establishes an effective guest address of zero at
+   `0x008AAD3F`. The saved `guest_eax`/other `guest_*` register fields come
+   from the CPU struct and may be stale while JIT values are live in host regs.
+   `guest_va` is an offset into the guest mapping, not a raw process pointer.
+3. Compare `guest_pc` and `guest_func` as separate values: `guest_pc` is the
+   current instruction VA, while `guest_func` is `g_cur_func`.
 4. Trace the game-side object passed in ECX and the value stored at offset 8.
    Determine whether that field is expected to be a guest COM wrapper, an
    interface pointer, or something else. Follow its writes/initialization and
    lifetime; do not infer its type solely from the later Map slot lookup.
-5. Compare the observed value with guest D3D11 context values returned by
+5. Compare the field with guest D3D11 context values returned by
    D3D11CreateDevice/GetImmediateContext. The bridge keeps guest-facing COM
    objects in its guest-object wrapper/registry; do not compare a host C++
    pointer with a 32-bit guest address without accounting for wrapping.
@@ -345,9 +694,11 @@ Tracked files that are the source of truth for this work:
 - out/AssassinsCreed3-Android-0.1.8-diagnostic.apk and its .sha256 sidecar:
   current local generated build artifact; ignored and not device-tested after
   its rebuild.
-- ac3-probe-full-diagnostics-20261211-202127.txt: previously uploaded log;
-  not found in the repository. Do not claim that a later Copilot can inspect it
-  unless it is attached or separately provided.
+- ac3-probe-full-diagnostics-20261212-061510.txt and
+  ac3-probe-full-diagnostics-20261212-061217.txt: latest local user-provided
+  logs; untracked and not to be committed or deleted.
+- ac3-probe-full-diagnostics-20261211-202127.txt: older uploaded log not
+  present locally; its findings are historical only.
 
 Relevant implementation areas in the patcher/recovered source:
 
@@ -466,8 +817,8 @@ Offline Uplay achievements:
   push sequence is consistent with the shim's ARG(0)..ARG(3) use.
 - On success it writes a pointer to a zeroed 8-byte empty-list structure
   through list_out, zeroes the overlapped output when present, logs the values,
-  and returns success. The latest report logged a non-null list pointer,
-  0x02A9FFF0.
+  and returns success. The newest report logged a non-null list pointer,
+  0x02AA0050.
 - This fix does not implement all Uplay APIs and is not evidence that the
   separate UPLAY_GetOverlappedOperationResult path is correct.
 
@@ -489,13 +840,16 @@ Diagnostics:
 
 KNOWN UNIMPLEMENTED / UNVERIFIED
 -------------------------------
-- The prior report logged D3D11 context slots 46 CopySubresourceRegion,
-  47 CopyResource, and 50 ClearRenderTargetView as unimplemented. These may
-  block later progress; they are not the instruction executing at the latest
-  reported crash PC.
-- Map/Unmap bridge code exists but has not been proven to fix or survive the
-  latest device path.
-- The report's crash register/fault-field discrepancy is unresolved.
+- The newest device log showed 26 unique D3D11 context slots unimplemented.
+  The source patcher now handles those observed slots and also adds the
+  corresponding DrawIndexed call. The latest report then identified context
+  slots 114 and 58; both are implemented locally with command-list wrapping.
+  The 15:37 report then identified context slots 27, 28, 29 and 53; these are
+  now forwarded locally, but have not been device-tested. Shader
+  class-instance arrays remain unsupported.
+- Map/Unmap bridge code exists, but the newest report does not establish that
+  those methods were reached.
+- The previous report's crash register/fault-field discrepancy is unresolved.
 - No BC format capability flag from the device, successful BC fallback count,
   or measured GPU allocation was established from the facts summarized here.
 - No gameplay, controls, audio, save behavior, complete mission, or sustained
@@ -702,31 +1056,26 @@ A: Not as the only change. That tree is ignored. Implement durable source
    reproduce them. The patcher intentionally fails on unexpected source
    anchors; investigate a mismatch rather than bypassing it.
 
-Q: Does 21,148 functions mean the game is playable?
-A: No. It is the function count recorded by the prior report only. It proves
-   neither rendered gameplay nor stable input, audio, saves, or completion.
+Q: Does 21,672 functions mean the game is playable?
+A: No. Neither the newest device report nor source checks prove rendered
+   gameplay or stable input, audio, saves, or completion.
 
 Q: Do the BC1/BC2/BC3 errors prove the Mali GPU lacks BC support?
-A: No. The absent report cannot be checked here, and a native creation failure
-   is not by itself a device capability query. The fallback runs only after a
-   failed Texture2D creation with a guest output pointer; check the exact call,
-   Vulkan feature report, and fallback warnings before attributing the failure.
-   The installed device's `textureCompressionBC` capability is UNKNOWN here.
+A: The System log confirms 238 BC fallback texture creations succeeded. That
+   does not establish that all textures loaded or that rendering is correct.
+   PanVK reported `textureCompressionBC=0`; System did not avoid the crash.
 
-Q: Did the latest crash call Map, and should Map be implemented again?
+Q: Did the previous crash call Map, and should Map be implemented again?
 A: No evidence says the bridge Map function was reached. The local guest
    instruction at 0x008AAD3F loads `[EAX]`; the +0x38 Map function-pointer
    lookup occurs later at 0x008AAD54. Method 14 Map bridge code already exists.
-   Resolve the object pointer and crash-field mismatch first.
+   Trace the source of the null pointer first.
 
 Q: Why does guest_va=0 not agree with guest_eax=0x02BB7800?
-A: `guest_va` is calculated from the host signal address and guest base;
-   guest_eax is emitted from the runtime's saved x86 register state. The code
-   confirms they are separate captures. At the reported instruction, the
-   effective address comes from EAX. If the values are copied correctly from
-   the same crash, they need investigation; they do not prove which pointer
-   was actually dereferenced. Re-read the complete record, including `fault`,
-   `guest_base`, `host_pc`, and `host_insn`.
+A: `guest_eax` comes from the CPU struct and can be stale because JIT registers
+   are not spilled after every instruction. The live host instruction and
+   `guest_va=0` show the faulting load used guest offset zero; the saved EAX
+   value should not be used to contradict that.
 
 Q: Why do guest_pc and guest_func differ?
 A: `guest_pc` is the per-instruction address stored by the added Cranelift
@@ -751,9 +1100,9 @@ A: In the probe, choose Save Full Diagnostics (File) and save the generated
 
 Q: Does the local APK being ARM64 or containing libvulkan_turnip.so prove the
    device used Turnip?
-A: No. The APK archive contains that library, but the prior report summary says
-   the system Vulkan driver was selected for the run. The report must be
-   re-opened to independently confirm the actual selection.
+   A: No. The current System-run log explicitly says "System (manually selected)";
+      the other current log explicitly identifies PanVK. The APK contents alone
+      do not establish which driver a run selected.
 
 Q: What should count as a successful fix?
 A: First, a source/build check shows the new patch compiles and the APK hash is

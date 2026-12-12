@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply diagnostics, D3D11/DXGI, and D3DCompile patches to the recovered AC3 snapshot."""
+"""Apply AC3 probe diagnostics, synchronization, D3D11/DXGI, and compiler patches."""
 
 import sys
 from pathlib import Path
@@ -37,6 +37,16 @@ def remove_if_present(relative: str, old: str, marker: str) -> None:
     if content.count(old) != 1:
         raise SystemExit(f"unexpected source in {path}: expected one legacy patch")
     path.write_text(content.replace(old, "", 1))
+
+
+def restore_once(relative: str, patched: str, original: str) -> None:
+    path = root / relative
+    content = path.read_text()
+    if patched not in content:
+        return
+    if content.count(patched) != 1:
+        raise SystemExit(f"unexpected source in {path}: expected one PanVK patch")
+    path.write_text(content.replace(patched, original, 1))
 
 
 native = "android/native/jni_main.c"
@@ -335,6 +345,256 @@ replace_once(
 )
 
 bridge = "gfx/d3d11/d3d11_bridge.cpp"
+cs_runtime = "runtime/src/k32_core.c"
+replace_once(
+    cs_runtime,
+    "    if (elapsed >= 50000000ull)\n"
+    "        tm_diag_record(TM_DIAG_WAIT_SLOW, g_cur_func, elapsed, ms, (int32_t)result);\n"
+    "    return result;\n",
+    "    if (elapsed >= 50000000ull)\n"
+    "        tm_diag_record(TM_DIAG_WAIT_SLOW, g_cur_func, elapsed, ms, (int32_t)result);\n"
+    "    if (!tm_is_ac2_steam() && result == WAIT_TIMEOUT\n"
+    "            && ms != 0xFFFFFFFFu && ms >= 50) {\n"
+    "        static __thread uint64_t last_wait_trace_ns;\n"
+    "        uint64_t now = tm_now_ns();\n"
+    "        if (!last_wait_trace_ns || now - last_wait_trace_ns >= 1000000000ull) {\n"
+    "            TM_INFO(\"Timed wait trace: tid=%u from=%08X count=%u wait_all=%d timeout_ms=%u result=%08X handles=%08X,%08X,%08X,%08X elapsed_ms=%llu\",\n"
+    "                    tm_thread_id(), g_cur_func, n, all, ms, result,\n"
+    "                    n > 0 ? hs[0] : 0, n > 1 ? hs[1] : 0,\n"
+    "                    n > 2 ? hs[2] : 0, n > 3 ? hs[3] : 0,\n"
+    "                    (unsigned long long)(elapsed / 1000000ull));\n"
+    "            last_wait_trace_ns = now;\n"
+    "        }\n"
+    "    }\n"
+    "    return result;\n",
+    "Timed wait trace: tid=%u from=%08X",
+)
+replace_once(
+    cs_runtime,
+    "static uint32_t g_cs_gen;   /* bumped (under the sync mutex) by every final Leave */\n",
+    "static uint32_t g_cs_gen;   /* bumped (under the sync mutex) by every final Leave */\n"
+    "static uint32_t g_cs_trace_target;\n"
+    "static uint64_t g_cs_trace_start_ns;\n"
+    "static int g_cs_trace_wait_logged;\n"
+    "static int g_cs_trace_acquire_logged;\n"
+    "static int g_cs_trace_release_logged;\n",
+    "g_cs_trace_target;",
+)
+replace_once(
+    cs_runtime,
+    "    while (rd32(cs + 12)) {\n"
+    "        if (!wait_started) wait_started = tm_now_ns();\n",
+    "    while (rd32(cs + 12)) {\n"
+    "        if (cs == g_cs_trace_target && !g_cs_trace_wait_logged) {\n"
+    "            TM_INFO(\"CriticalSection trace contended: cs=%08X waiter=%u owner=%u recursion=%u from=%08X\",\n"
+    "                    cs, me, rd32(cs + 12), rd32(cs + 8), g_cur_func);\n"
+    "            g_cs_trace_wait_logged = 1;\n"
+    "        }\n"
+    "        if (!wait_started) wait_started = tm_now_ns();\n",
+    "CriticalSection trace contended:",
+)
+replace_once(
+    cs_runtime,
+    "    wr32(cs + 4, 0);\n"
+    "    if (wait_started) {\n",
+    "    wr32(cs + 4, 0);\n"
+    "    if (cs == g_cs_trace_target && wait_started && !g_cs_trace_acquire_logged) {\n"
+    "        uint32_t waited_ms = (uint32_t)((tm_now_ns() - wait_started) / 1000000ull);\n"
+    "        TM_INFO(\"CriticalSection trace acquired: cs=%08X tid=%u waited_ms=%u from=%08X\",\n"
+    "                cs, me, waited_ms, g_cur_func);\n"
+    "        g_cs_trace_acquire_logged = 1;\n"
+    "    }\n"
+    "    if (wait_started) {\n",
+    "CriticalSection trace acquired:",
+)
+replace_once(
+    cs_runtime,
+    "    if (rd32(cs + 12) != tm_thread_id()) {\n"
+    "        TM_WARN(\"LeaveCriticalSection %08X not owned (owner %u) from %08X\", cs, rd32(cs + 12), g_cur_func);\n",
+    "    if (rd32(cs + 12) != tm_thread_id()) {\n"
+    "        if (!g_cs_trace_target && rd32(cs + 12)) {\n"
+    "            g_cs_trace_target = cs;\n"
+    "            g_cs_trace_start_ns = tm_now_ns();\n"
+    "            TM_INFO(\"CriticalSection trace target: cs=%08X caller_tid=%u owner=%u recursion=%u from=%08X\",\n"
+    "                    cs, tm_thread_id(), rd32(cs + 12), rd32(cs + 8), g_cur_func);\n"
+    "        }\n"
+    "        TM_WARN(\"LeaveCriticalSection %08X not owned (owner %u) from %08X\", cs, rd32(cs + 12), g_cur_func);\n",
+    "CriticalSection trace target:",
+)
+replace_once(
+    cs_runtime,
+    "static int g_cs_trace_release_logged;\n",
+    "static int g_cs_trace_release_logged;\n"
+    "static int g_cs_trace_recursive_enter_logged;\n"
+    "static int g_cs_trace_owner_leave_logged;\n",
+    "g_cs_trace_recursive_enter_logged;",
+)
+replace_once(
+    cs_runtime,
+    "    if (owner == me) { wr32(cs + 8, rd32(cs + 8) + 1); return; }\n",
+    "    if (owner == me) {\n"
+    "        if (cs == g_cs_trace_target && !g_cs_trace_recursive_enter_logged) {\n"
+    "                TM_INFO(\"CriticalSection trace owner recursion: cs=%08X tid=%u api=Enter recursion=%u from=%08X callsite=%08X\",\n"
+    "                    cs, me, rd32(cs + 8), g_cur_func, rd32(g_esp + 8));\n"
+    "            g_cs_trace_recursive_enter_logged = 1;\n"
+    "        }\n"
+    "        wr32(cs + 8, rd32(cs + 8) + 1);\n"
+    "        return;\n"
+    "    }\n",
+    "api=Enter recursion=",
+)
+replace_once(
+    cs_runtime,
+    "    if (owner == me) { wr32(cs + 8, rd32(cs + 8) + 1); RET(1, 1); }\n",
+    "    if (owner == me) {\n"
+    "        if (cs == g_cs_trace_target && !g_cs_trace_recursive_enter_logged) {\n"
+    "                TM_INFO(\"CriticalSection trace owner recursion: cs=%08X tid=%u api=TryEnter recursion=%u from=%08X callsite=%08X\",\n"
+    "                    cs, me, rd32(cs + 8), g_cur_func, rd32(g_esp + 8));\n"
+    "            g_cs_trace_recursive_enter_logged = 1;\n"
+    "        }\n"
+    "        wr32(cs + 8, rd32(cs + 8) + 1);\n"
+    "        RET(1, 1);\n"
+    "    }\n",
+    "api=TryEnter recursion=",
+)
+replace_once(
+    cs_runtime,
+    "    uint32_t r = rd32(cs + 8) - 1;\n"
+    "    wr32(cs + 8, r);\n",
+    "    uint32_t recursion_before = rd32(cs + 8);\n"
+    "    uint32_t r = recursion_before - 1;\n"
+    "    if (cs == g_cs_trace_target && !g_cs_trace_owner_leave_logged) {\n"
+    "            TM_INFO(\"CriticalSection trace owner leave: cs=%08X tid=%u recursion_before=%u recursion_after=%u from=%08X callsite=%08X\",\n"
+    "                cs, tm_thread_id(), recursion_before, r, g_cur_func, rd32(g_esp + 8));\n"
+    "        g_cs_trace_owner_leave_logged = 1;\n"
+    "    }\n"
+    "    if (cs == g_cs_trace_target && !r && !g_cs_trace_release_logged) {\n"
+    "        uint32_t since_target_ms = (uint32_t)((tm_now_ns() - g_cs_trace_start_ns) / 1000000ull);\n"
+    "        TM_INFO(\"CriticalSection trace released: cs=%08X owner=%u since_target_ms=%u from=%08X\",\n"
+    "                cs, tm_thread_id(), since_target_ms, g_cur_func);\n"
+    "        g_cs_trace_release_logged = 1;\n"
+    "    }\n"
+    "    wr32(cs + 8, r);\n",
+    "CriticalSection trace released:",
+)
+replace_once(
+    cs_runtime,
+    "    uint32_t r = rd32(cs + 8) - 1;\n"
+    "    if (cs == g_cs_trace_target && !r && !g_cs_trace_release_logged) {\n",
+    "    uint32_t recursion_before = rd32(cs + 8);\n"
+    "    uint32_t r = recursion_before - 1;\n"
+    "    if (cs == g_cs_trace_target && !g_cs_trace_owner_leave_logged) {\n"
+    "        TM_INFO(\"CriticalSection trace owner leave: cs=%08X tid=%u recursion_before=%u recursion_after=%u from=%08X\",\n"
+    "                cs, tm_thread_id(), recursion_before, r, g_cur_func);\n"
+    "        g_cs_trace_owner_leave_logged = 1;\n"
+    "    }\n"
+    "    if (cs == g_cs_trace_target && !r && !g_cs_trace_release_logged) {\n",
+    "g_cs_trace_owner_leave_logged = 1;",
+)
+replace_once(
+    cs_runtime,
+    "TM_INFO(\"CriticalSection trace owner recursion: cs=%08X tid=%u api=Enter recursion=%u from=%08X\",\n"
+    "                    cs, me, rd32(cs + 8), g_cur_func);",
+    "TM_INFO(\"CriticalSection trace owner recursion: cs=%08X tid=%u api=Enter recursion=%u from=%08X callsite=%08X\",\n"
+    "                    cs, me, rd32(cs + 8), g_cur_func, rd32(g_esp + 8));",
+    "api=Enter recursion=%u from=%08X callsite=",
+)
+replace_once(
+    cs_runtime,
+    "TM_INFO(\"CriticalSection trace owner recursion: cs=%08X tid=%u api=TryEnter recursion=%u from=%08X\",\n"
+    "                    cs, me, rd32(cs + 8), g_cur_func);",
+    "TM_INFO(\"CriticalSection trace owner recursion: cs=%08X tid=%u api=TryEnter recursion=%u from=%08X callsite=%08X\",\n"
+    "                    cs, me, rd32(cs + 8), g_cur_func, rd32(g_esp + 8));",
+    "api=TryEnter recursion=%u from=%08X callsite=",
+)
+replace_once(
+    cs_runtime,
+    "TM_INFO(\"CriticalSection trace owner leave: cs=%08X tid=%u recursion_before=%u recursion_after=%u from=%08X\",\n"
+    "                cs, tm_thread_id(), recursion_before, r, g_cur_func);",
+    "TM_INFO(\"CriticalSection trace owner leave: cs=%08X tid=%u recursion_before=%u recursion_after=%u from=%08X callsite=%08X\",\n"
+    "                cs, tm_thread_id(), recursion_before, r, g_cur_func, rd32(g_esp + 8));",
+    "recursion_after=%u from=%08X callsite=",
+)
+replace_once(
+    cs_runtime,
+    "TM_WARN(\"LeaveCriticalSection %08X not owned (owner %u) from %08X\", cs, rd32(cs + 12), g_cur_func);",
+    "TM_WARN(\"LeaveCriticalSection %08X not owned (owner %u) from %08X callsite=%08X\",\n"
+    "                 cs, rd32(cs + 12), g_cur_func, rd32(g_esp + 8));",
+    "not owned (owner %u) from %08X callsite=",
+)
+replace_once(
+    cs_runtime,
+    "TM_INFO(\"CriticalSection trace target: cs=%08X caller_tid=%u owner=%u recursion=%u from=%08X\",\n"
+    "                    cs, tm_thread_id(), rd32(cs + 12), rd32(cs + 8), g_cur_func);",
+    "TM_INFO(\"CriticalSection trace target: cs=%08X caller_tid=%u owner=%u recursion=%u from=%08X callsite=%08X\",\n"
+    "                    cs, tm_thread_id(), rd32(cs + 12), rd32(cs + 8), g_cur_func, rd32(g_esp + 8));",
+    "recursion=%u from=%08X callsite=",
+)
+replace_once(
+    cs_runtime,
+    "    if (rd32(cs + 12) != tm_thread_id()) {\n"
+    "        if (!g_cs_trace_target && rd32(cs + 12)) {\n"
+    "            g_cs_trace_target = cs;\n"
+    "            g_cs_trace_start_ns = tm_now_ns();\n"
+    "            TM_INFO(\"CriticalSection trace target: cs=%08X caller_tid=%u owner=%u recursion=%u from=%08X callsite=%08X\",\n"
+    "                    cs, tm_thread_id(), rd32(cs + 12), rd32(cs + 8), g_cur_func, rd32(g_esp + 8));\n"
+    "        }\n"
+    "        TM_WARN(\"LeaveCriticalSection %08X not owned (owner %u) from %08X callsite=%08X\",\n"
+    "                 cs, rd32(cs + 12), g_cur_func, rd32(g_esp + 8));\n"
+    "        RET(0, 1);\n"
+    "    }\n",
+    "    uint32_t owner = rd32(cs + 12);\n"
+    "    uint32_t me = tm_thread_id();\n"
+    "    if (!owner || !rd32(cs + 8)) {\n"
+    "        TM_WARN(\"LeaveCriticalSection %08X not owned (owner %u) from %08X callsite=%08X\",\n"
+    "                cs, owner, g_cur_func, rd32(g_esp + 8));\n"
+    "        RET(0, 1);\n"
+    "    }\n"
+    "    int compat_non_owner_leave = owner != me && !tm_is_ac2_steam();\n"
+    "    if (owner != me) {\n"
+    "        if (!g_cs_trace_target) {\n"
+    "            g_cs_trace_target = cs;\n"
+    "            g_cs_trace_start_ns = tm_now_ns();\n"
+    "            TM_INFO(\"CriticalSection trace target: cs=%08X caller_tid=%u owner=%u recursion=%u from=%08X callsite=%08X\",\n"
+    "                    cs, me, owner, rd32(cs + 8), g_cur_func, rd32(g_esp + 8));\n"
+    "        }\n"
+    "        TM_WARN(\"LeaveCriticalSection %08X not owned (owner %u) from %08X callsite=%08X compatibility_decrement=%u\",\n"
+    "                cs, owner, g_cur_func, rd32(g_esp + 8), compat_non_owner_leave);\n"
+    "        if (!compat_non_owner_leave) RET(0, 1);\n"
+    "    }\n",
+    "compat_non_owner_leave",
+)
+replace_once(
+    cs_runtime,
+    "    if (cs == g_cs_trace_target && !g_cs_trace_owner_leave_logged) {\n"
+    "        TM_INFO(\"CriticalSection trace owner leave: cs=%08X tid=%u recursion_before=%u recursion_after=%u from=%08X callsite=%08X\",\n"
+    "                cs, tm_thread_id(), recursion_before, r, g_cur_func, rd32(g_esp + 8));\n",
+    "    if (cs == g_cs_trace_target && !g_cs_trace_owner_leave_logged) {\n"
+    "        TM_INFO(\"CriticalSection trace leave: cs=%08X tid=%u owner_before=%u recursion_before=%u recursion_after=%u from=%08X callsite=%08X\",\n"
+    "                cs, me, owner, recursion_before, r, g_cur_func, rd32(g_esp + 8));\n",
+    "CriticalSection trace leave:",
+)
+replace_once(
+    cs_runtime,
+    "TM_INFO(\"CriticalSection trace released: cs=%08X owner=%u since_target_ms=%u from=%08X\",\n"
+    "                cs, tm_thread_id(), since_target_ms, g_cur_func);",
+    "TM_INFO(\"CriticalSection trace released: cs=%08X leaver=%u since_target_ms=%u from=%08X\",\n"
+    "                cs, me, since_target_ms, g_cur_func);",
+    "CriticalSection trace released: cs=%08X leaver=",
+)
+replace_once(
+    bridge,
+    "    3, 14, 11, 19, 18, 14, 43, 223, 7, 11, 10, 8, 7, 7, 9, 9\n",
+    "    3, 14, 11, 19, 18, 14, 43, 223, 8, 11, 10, 8, 7, 7, 9, 9\n",
+    "3, 14, 11, 19, 18, 14, 43, 223, 8, 11, 10, 8, 7, 7, 9, 9",
+)
+replace_once(
+    bridge,
+    "    if (iid == __uuidof(ID3D11DeviceChild)) return AC_D3D11_CHILD;\n",
+    "    if (iid == __uuidof(ID3D11DeviceChild)\n"
+    "        || iid == __uuidof(ID3D11CommandList)) return AC_D3D11_CHILD;\n",
+    "iid == __uuidof(ID3D11CommandList)",
+)
 replace_once(
     bridge,
     "#include <vector>\n",
@@ -518,6 +778,12 @@ replace_once(
     "    3, 14, 11, 19, 18, 43, 223, 7, 11, 10, 8, 7, 7, 9, 9\n",
     "    3, 14, 11, 19, 18, 14, 43, 223, 7, 11, 10, 8, 7, 7, 9, 9\n",
     "3, 14, 11, 19, 18, 14, 43",
+)
+replace_once(
+    "gfx/d3d11/d3d11_glue.cpp",
+    "    3, 14, 11, 19, 18, 14, 43, 223, 7, 11, 10, 8, 7, 7, 9, 9\n",
+    "    3, 14, 11, 19, 18, 14, 43, 223, 8, 11, 10, 8, 7, 7, 9, 9\n",
+    "3, 14, 11, 19, 18, 14, 43, 223, 8, 11, 10, 8, 7, 7, 9, 9",
 )
 
 d3d11_helpers = r'''HRESULT write_resource_desc(ID3D11Resource *resource, uint32_t output)
@@ -837,12 +1103,234 @@ HRESULT mapped_resource_size(ID3D11Resource *resource, UINT subresource,
 }
 
 '''
+frame_trace_helpers = r'''std::atomic<uint32_t> g_frame_trace_phase{0};
+std::atomic<uint32_t> g_frame_trace_calls{0};
+
+bool guest_range_valid(uint32_t address, uint32_t size);
+
+const char *frame_trace_method_name(uint32_t method) {
+    switch (method) {
+    case 7: return "VSSetConstantBuffers";
+    case 8: return "PSSetShaderResources";
+    case 9: return "PSSetShader";
+    case 10: return "PSSetSamplers";
+    case 11: return "VSSetShader";
+    case 12: return "DrawIndexed";
+    case 13: return "Draw";
+    case 14: return "Map";
+    case 15: return "Unmap";
+    case 16: return "PSSetConstantBuffers";
+    case 17: return "IASetInputLayout";
+    case 18: return "IASetVertexBuffers";
+    case 19: return "IASetIndexBuffer";
+    case 20: return "DrawIndexedInstanced";
+    case 21: return "DrawInstanced";
+    case 22: return "GSSetConstantBuffers";
+    case 23: return "GSSetShader";
+    case 24: return "IASetPrimitiveTopology";
+    case 25: return "VSSetShaderResources";
+    case 26: return "VSSetSamplers";
+    case 27: return "Begin";
+    case 28: return "End";
+    case 29: return "GetData";
+    case 30: return "SetPredication";
+    case 31: return "GSSetShaderResources";
+    case 32: return "GSSetSamplers";
+    case 33: return "OMSetRenderTargets";
+    case 34: return "OMSetRenderTargetsAndUAVs";
+    case 35: return "OMSetBlendState";
+    case 36: return "OMSetDepthStencilState";
+    case 37: return "SOSetTargets";
+    case 38: return "DrawAuto";
+    case 39: return "DrawIndexedInstancedIndirect";
+    case 40: return "DrawInstancedIndirect";
+    case 41: return "Dispatch";
+    case 42: return "DispatchIndirect";
+    case 43: return "RSSetState";
+    case 44: return "RSSetViewports";
+    case 45: return "RSSetScissorRects";
+    case 46: return "CopySubresourceRegion";
+    case 47: return "CopyResource";
+    case 48: return "UpdateSubresource";
+    case 49: return "CopyStructureCount";
+    case 50: return "ClearRenderTargetView";
+    case 51: return "ClearUnorderedAccessViewUint";
+    case 52: return "ClearUnorderedAccessViewFloat";
+    case 53: return "ClearDepthStencilView";
+    case 54: return "GenerateMips";
+    case 55: return "SetResourceMinLOD";
+    case 56: return "GetResourceMinLOD";
+    case 57: return "ResolveSubresource";
+    case 58: return "ExecuteCommandList";
+    case 59: return "HSSetShaderResources";
+    case 60: return "HSSetShader";
+    case 61: return "HSSetSamplers";
+    case 62: return "HSSetConstantBuffers";
+    case 63: return "DSSetShaderResources";
+    case 64: return "DSSetShader";
+    case 65: return "DSSetSamplers";
+    case 66: return "DSSetConstantBuffers";
+    case 67: return "CSSetShaderResources";
+    case 68: return "CSSetUnorderedAccessViews";
+    case 69: return "CSSetShader";
+    case 70: return "CSSetSamplers";
+    case 71: return "CSSetConstantBuffers";
+    case 110: return "ClearState";
+    case 114: return "FinishCommandList";
+    default: return "other";
+    }
+}
+
+uint32_t frame_trace_argument_count(uint32_t method) {
+    switch (method) {
+    case 7: case 8: case 9: case 10: case 11: case 12: case 16: case 19: case 22:
+    case 23: case 25: case 26: case 31: case 32: case 33: case 41: case 49:
+    case 59: case 60: case 61: case 62: case 63: case 64: case 65: case 66:
+    case 67: case 69: case 70: case 71:
+        return 4;
+    case 13: case 15: case 24: case 28: case 30: case 36: case 39: case 40:
+    case 42: case 45: case 47: case 50: case 55: case 56: case 58: case 114:
+        return 3;
+    case 14: return 6;
+    case 17: case 38: case 43: case 54: return 2;
+    case 18: case 20: return 6;
+    case 21: case 35: case 37: case 53: return 5;
+    case 27: return 2;
+    case 29: return 5;
+    case 34: return 8;
+    case 68: return 5;
+    case 44: return 3;
+    case 46: return 9;
+    case 48: return 7;
+    case 51: case 52: return 3;
+    case 57: return 6;
+    case 110: return 1;
+    default: return UINT32_MAX;
+    }
+}
+
+void trace_context_frame_call(uint32_t method, uint32_t context,
+                              const uint32_t *args) {
+    if (g_frame_trace_phase.load(std::memory_order_relaxed) != 2 || !args)
+        return;
+    uint32_t sequence = g_frame_trace_calls.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (sequence > 4096) {
+        if (sequence == 4097)
+            TM_WARN("D3D11 frame trace reached 4096 calls; remaining calls omitted");
+        return;
+    }
+
+    uint32_t total_args = frame_trace_argument_count(method);
+    bool argument_count_known = total_args != UINT32_MAX;
+    if (!argument_count_known)
+        total_args = 1;
+    uint32_t a[8]{};
+    for (uint32_t i = 1; i < total_args && i <= 8; ++i)
+        a[i - 1] = args[i];
+    uint32_t slot_start = 0, bound_count = 0, array_address = 0;
+    uint32_t stride_address = 0, offset_address = 0;
+    switch (method) {
+    case 7: case 8: case 10: case 16: case 22: case 25: case 26: case 31: case 32:
+    case 59: case 61: case 62: case 63: case 65: case 66: case 67: case 68:
+    case 70: case 71:
+        slot_start = args[1];
+        bound_count = args[2];
+        array_address = args[3];
+        break;
+    case 18:
+        slot_start = args[1];
+        bound_count = args[2];
+        array_address = args[3];
+        stride_address = args[4];
+        offset_address = args[5];
+        break;
+    case 33: case 34:
+        bound_count = args[1];
+        array_address = args[2];
+        break;
+    case 37:
+        slot_start = args[1];
+        bound_count = args[2];
+        array_address = args[3];
+        offset_address = args[4];
+        break;
+    default:
+        break;
+    }
+    uint32_t slots[4]{}, objects[4]{}, strides[4]{}, offsets[4]{};
+    uint32_t bound_items = std::min(bound_count, 4u);
+    if (array_address && guest_range_valid(array_address, bound_items * 4u)) {
+        for (uint32_t i = 0; i < bound_items; ++i) {
+            slots[i] = slot_start + i;
+            objects[i] = rd32(array_address + i * 4u);
+            if (stride_address && guest_range_valid(stride_address, bound_items * 4u))
+                strides[i] = rd32(stride_address + i * 4u);
+            if (offset_address && guest_range_valid(offset_address, bound_items * 4u))
+                offsets[i] = rd32(offset_address + i * 4u);
+        }
+    }
+    recomp_cpu_t *cpu = RECOMP_CPU_GLOBAL;
+    TM_INFO("D3D11 frame trace #%u caller=%08X context=%08X method=%u/%s argc_known=%u argc=%u args=%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X bound=%u slots=%u:%08X/%u/%u,%u:%08X/%u/%u,%u:%08X/%u/%u,%u:%08X/%u/%u",
+            sequence, cpu ? cpu->c_guest_pc : 0, context, method, frame_trace_method_name(method),
+            argument_count_known ? 1u : 0u, total_args - 1,
+            a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7],
+            bound_count, slots[0], objects[0], strides[0], offsets[0],
+            slots[1], objects[1], strides[1], offsets[1],
+            slots[2], objects[2], strides[2], offsets[2],
+            slots[3], objects[3], strides[3], offsets[3]);
+}
+
+'''
 replace_once(
     bridge,
     "uint32_t invoke(uint32_t kind, uint32_t method, GuestObject &object, const uint32_t *args, uint32_t *argument_count) {\n",
     d3d11_helpers
     + "uint32_t invoke(uint32_t kind, uint32_t method, GuestObject &object, const uint32_t *args, uint32_t *argument_count) {\n",
     "HRESULT mapped_resource_size",
+)
+replace_once(
+    bridge,
+    "uint32_t invoke(uint32_t kind, uint32_t method, GuestObject &object, const uint32_t *args, uint32_t *argument_count) {\n",
+    frame_trace_helpers
+    + "uint32_t invoke(uint32_t kind, uint32_t method, GuestObject &object, const uint32_t *args, uint32_t *argument_count) {\n",
+    "g_frame_trace_phase{0}",
+)
+replace_once(
+    bridge,
+    "uint32_t invoke(uint32_t kind, uint32_t method, GuestObject &object, const uint32_t *args, uint32_t *argument_count) {\n",
+    "uint32_t invoke(uint32_t kind, uint32_t method, GuestObject &object, const uint32_t *args, uint32_t *argument_count) {\n"
+    "    if (kind == AC_D3D11_CONTEXT && method >= 7)\n"
+    "        trace_context_frame_call(method, object.guest, args);\n",
+    "trace_context_frame_call(method, object.guest, args);",
+)
+replace_once(
+    bridge,
+    "            HRESULT hr = device->CreateInputLayout(\n"
+    "                count ? elements.data() : nullptr, count, G2H(args[3]), args[4],\n"
+    "                output ? &created : nullptr);\n"
+    "            return wrap_created_object(hr, created, output, AC_D3D11_INPUT_LAYOUT);\n",
+    "            HRESULT hr = device->CreateInputLayout(\n"
+    "                count ? elements.data() : nullptr, count, G2H(args[3]), args[4],\n"
+    "                output ? &created : nullptr);\n"
+    "            HRESULT wrapped_hr = wrap_created_object(hr, created, output, AC_D3D11_INPUT_LAYOUT);\n"
+    "            static std::atomic<uint32_t> input_layout_count{0};\n"
+    "            uint32_t trace_count = input_layout_count.fetch_add(1, std::memory_order_relaxed) + 1;\n"
+    "            if (trace_count <= 8 || FAILED(wrapped_hr)) {\n"
+    "                TM_INFO(\"D3D11 CreateInputLayout #%u: caller=%08X guest=%08X elements=%u bytecode=%u hr=%08X\",\n"
+    "                        trace_count, RECOMP_CPU_GLOBAL ? RECOMP_CPU_GLOBAL->c_guest_pc : 0,\n"
+    "                        output ? rd32(output) : 0, count, args[4],\n"
+    "                        static_cast<uint32_t>(wrapped_hr));\n"
+    "                for (uint32_t i = 0; i < count && i < 16; ++i) {\n"
+    "                    TM_INFO(\"D3D11 input-layout element #%u: semantic=%08X index=%u format=%u slot=%u offset=%u class=%u step=%u\",\n"
+    "                            i, rd32(args[1] + i * 28u), elements[i].SemanticIndex,\n"
+    "                            static_cast<uint32_t>(elements[i].Format), elements[i].InputSlot,\n"
+    "                            elements[i].AlignedByteOffset,\n"
+    "                            static_cast<uint32_t>(elements[i].InputSlotClass),\n"
+    "                            elements[i].InstanceDataStepRate);\n"
+    "                }\n"
+    "            }\n"
+    "            return wrapped_hr;\n",
+    "D3D11 CreateInputLayout #",
 )
 bc_texture_helpers = (
     "HRESULT write_texture2d_desc"
@@ -858,6 +1346,73 @@ replace_once(
     bc_texture_helpers + mapped_resource_anchor,
     "HRESULT decode_bc_subresources",
 )
+bc_create_old = (
+    "    ID3D11Texture2D *created = nullptr;\n"
+    "    HRESULT hr = device->CreateTexture2D(&desc, initial_data,\n"
+    "        output ? &created : nullptr);\n"
+    "    if (SUCCEEDED(hr) || !output)\n"
+    "        return wrap_created_object(hr, created, output, AC_D3D11_RESOURCE);\n"
+    "\n"
+    "    DXGI_FORMAT fallback_format;\n"
+    "    unsigned mode = 0;\n"
+    "    uint32_t block_bytes = 0;\n"
+    "    if (!bc_rgba_format(desc.Format, &fallback_format, &mode, &block_bytes))\n"
+    "        return hr;\n"
+)
+bc_create_new = (
+    "    DXGI_FORMAT fallback_format;\n"
+    "    unsigned mode = 0;\n"
+    "    uint32_t block_bytes = 0;\n"
+    "    if (!bc_rgba_format(desc.Format, &fallback_format, &mode, &block_bytes)) {\n"
+    "        ID3D11Texture2D *created = nullptr;\n"
+    "        HRESULT hr = device->CreateTexture2D(&desc, initial_data,\n"
+    "            output ? &created : nullptr);\n"
+    "        return wrap_created_object(hr, created, output, AC_D3D11_RESOURCE);\n"
+    "    }\n"
+    "\n"
+    "    ID3D11Texture2D *created = nullptr;\n"
+    "    if (!output) {\n"
+    "        HRESULT hr = device->CreateTexture2D(&desc, initial_data, nullptr);\n"
+    "        return wrap_created_object(hr, static_cast<ID3D11Resource*>(nullptr), output, AC_D3D11_RESOURCE);\n"
+    "    }\n"
+    "\n"
+    "    UINT format_support = 0;\n"
+    "    HRESULT support_hr = device->CheckFormatSupport(desc.Format, &format_support);\n"
+    "    const bool native_supported = SUCCEEDED(support_hr)\n"
+    "        && (format_support & D3D11_FORMAT_SUPPORT_TEXTURE2D);\n"
+    "    HRESULT hr = E_FAIL;\n"
+    "    if (native_supported) {\n"
+    "        hr = device->CreateTexture2D(&desc, initial_data, &created);\n"
+    "        if (SUCCEEDED(hr))\n"
+    "            return wrap_created_object(hr, created, output, AC_D3D11_RESOURCE);\n"
+    "        if (created) {\n"
+    "            created->Release();\n"
+    "            created = nullptr;\n"
+    "        }\n"
+    "    }\n"
+)
+replace_once(
+    bridge,
+    bc_create_old,
+    bc_create_new,
+    "D3D11 BC texture fallback succeeded",
+)
+replace_once(
+    bridge,
+    "        it->second.has_original_texture2d_desc = true;\n"
+    "    }\n"
+    "    return wrap_hr;\n",
+    "        it->second.has_original_texture2d_desc = true;\n"
+    "    }\n"
+    "    if (SUCCEEDED(wrap_hr)) {\n"
+    "        TM_INFO(\"D3D11 BC texture fallback succeeded: format=%u size=%ux%u mips=%u array=%u reason=%s\",\n"
+    "            static_cast<unsigned>(desc.Format), desc.Width, desc.Height,\n"
+    "            original_desc.MipLevels, desc.ArraySize,\n"
+    "            native_supported ? \"native creation failed\" : \"native format unsupported\");\n"
+    "    }\n"
+    "    return wrap_hr;\n",
+    "D3D11 BC texture fallback succeeded:",
+)
 replace_once(
     bridge,
     "            TM_WARN(\"D3D11 BC texture fallback decode failed: format=%u hr=%08X\",\n"
@@ -869,7 +1424,544 @@ replace_once(
     "return decode_hr;",
 )
 
+replace_once(
+    bridge,
+    "        if (method == 30) {\n"
+    "            *argument_count = 4;\n"
+    "            if (!args[3] || !guest_range_valid(args[3], sizeof(uint32_t)))\n"
+    "                return E_POINTER;\n"
+    "            wr32(args[3], 0);\n"
+    "            UINT quality_levels = 0;\n"
+    "            HRESULT hr = device->CheckMultisampleQualityLevels(\n"
+    "                static_cast<DXGI_FORMAT>(args[1]), args[2], &quality_levels);\n"
+    "            if (SUCCEEDED(hr)) wr32(args[3], quality_levels);\n"
+    "            return hr;\n"
+    "        }\n"
+    "        if (method >= 7 && method <= 10) {\n",
+    "        if (method == 27) {\n"
+    "            *argument_count = 3;\n"
+    "            uint32_t output = args[2];\n"
+    "            if (!output || !guest_range_valid(output, sizeof(uint32_t)))\n"
+    "                return E_POINTER;\n"
+    "            wr32(output, 0);\n"
+    "            ID3D11DeviceContext *context = nullptr;\n"
+    "            HRESULT hr = device->CreateDeferredContext(args[1], &context);\n"
+    "            if (FAILED(hr)) {\n"
+    "                if (context) context->Release();\n"
+    "                TM_WARN(\"D3D11 CreateDeferredContext failed: flags=%u hr=%08X\",\n"
+    "                    args[1], static_cast<unsigned>(hr));\n"
+    "                return hr;\n"
+    "            }\n"
+    "            if (!context) {\n"
+    "                TM_ERR(\"D3D11 CreateDeferredContext succeeded without a context\");\n"
+    "                return E_FAIL;\n"
+    "            }\n"
+    "            uint32_t guest = wrap_native(context, AC_D3D11_CONTEXT);\n"
+    "            if (!guest) {\n"
+    "                TM_ERR(\"D3D11 CreateDeferredContext could not wrap the context\");\n"
+    "                return E_OUTOFMEMORY;\n"
+    "            }\n"
+    "            wr32(output, guest);\n"
+    "            TM_INFO(\"D3D11 CreateDeferredContext flags=%u guest=%08X\",\n"
+    "                args[1], guest);\n"
+    "            return hr;\n"
+    "        }\n"
+    "        if (method == 30) {\n"
+    "            *argument_count = 4;\n"
+    "            if (!args[3] || !guest_range_valid(args[3], sizeof(uint32_t)))\n"
+    "                return E_POINTER;\n"
+    "            wr32(args[3], 0);\n"
+    "            UINT quality_levels = 0;\n"
+    "            HRESULT hr = device->CheckMultisampleQualityLevels(\n"
+    "                static_cast<DXGI_FORMAT>(args[1]), args[2], &quality_levels);\n"
+    "            if (SUCCEEDED(hr)) wr32(args[3], quality_levels);\n"
+    "            return hr;\n"
+    "        }\n"
+    "        if (method >= 7 && method <= 10) {\n",
+    "device->CreateDeferredContext(args[1], &context)",
+)
+
+interface_array_helpers = r'''template <typename T>
+HRESULT unwrap_guest_interfaces(uint32_t address, uint32_t count,
+                                std::vector<T *> *interfaces) {
+    if (!interfaces) return E_POINTER;
+    interfaces->clear();
+    if (count > 128 || (count && (!address
+            || !guest_range_valid(address, count * sizeof(uint32_t)))))
+        return E_INVALIDARG;
+    try {
+        interfaces->reserve(count);
+    } catch (const std::bad_alloc &) {
+        return E_OUTOFMEMORY;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t guest = rd32(address + i * sizeof(uint32_t));
+        T *native = nullptr;
+        HRESULT hr = guest ? unwrap_interface(guest, &native) : S_OK;
+        if (FAILED(hr)) {
+            for (T *interface_ptr : *interfaces)
+                if (interface_ptr) interface_ptr->Release();
+            interfaces->clear();
+            return hr;
+        }
+        interfaces->push_back(native);
+    }
+    return S_OK;
+}
+
+template <typename T>
+void release_guest_interfaces(std::vector<T *> *interfaces) {
+    if (!interfaces) return;
+    for (T *interface_ptr : *interfaces)
+        if (interface_ptr) interface_ptr->Release();
+    interfaces->clear();
+}
+'''
+replace_once(
+    bridge,
+    "template <typename T>\n"
+    "HRESULT unwrap_interface(uint32_t guest, T **native) {\n"
+    "    if (!guest) return E_INVALIDARG;\n"
+    "    auto it = g_objects.find(guest);\n"
+    "    if (it == g_objects.end()) return E_INVALIDARG;\n"
+    "    IUnknown *unknown = as_unknown(it->second.native, it->second.kind);\n"
+    "    if (!unknown) return E_INVALIDARG;\n"
+    "    return unknown->QueryInterface(__uuidof(T),\n"
+    "                                   reinterpret_cast<void **>(native));\n"
+    "}\n\n"
+    "IUnknown *as_unknown(void *native, uint32_t kind) {\n",
+    "template <typename T>\n"
+    "HRESULT unwrap_interface(uint32_t guest, T **native) {\n"
+    "    if (!guest) return E_INVALIDARG;\n"
+    "    auto it = g_objects.find(guest);\n"
+    "    if (it == g_objects.end()) return E_INVALIDARG;\n"
+    "    IUnknown *unknown = as_unknown(it->second.native, it->second.kind);\n"
+    "    if (!unknown) return E_INVALIDARG;\n"
+    "    return unknown->QueryInterface(__uuidof(T),\n"
+    "                                   reinterpret_cast<void **>(native));\n"
+    "}\n\n"
+    + interface_array_helpers
+    + "\nIUnknown *as_unknown(void *native, uint32_t kind) {\n",
+    "unwrap_guest_interfaces",
+)
+
 context_methods = r'''    case AC_D3D11_CONTEXT:
+        if (method == 27 || method == 28) {
+            *argument_count = 2;
+            ID3D11Asynchronous *asynchronous = nullptr;
+            HRESULT hr = unwrap_interface(args[1], &asynchronous);
+            if (FAILED(hr)) return hr;
+            auto *context = static_cast<ID3D11DeviceContext *>(object.native);
+            if (method == 27) context->Begin(asynchronous);
+            else context->End(asynchronous);
+            asynchronous->Release();
+            return 0;
+        }
+        if (method == 29) {
+            *argument_count = 5;
+            if (args[2] && !guest_range_valid(args[2], args[3]))
+                return E_POINTER;
+            ID3D11Asynchronous *asynchronous = nullptr;
+            HRESULT hr = unwrap_interface(args[1], &asynchronous);
+            if (FAILED(hr)) return hr;
+            hr = static_cast<ID3D11DeviceContext *>(object.native)->GetData(
+                asynchronous, args[2] ? G2H(args[2]) : nullptr, args[3], args[4]);
+            asynchronous->Release();
+            return hr;
+        }
+        if (method == 12) {
+            *argument_count = 4;
+            static bool logged_first_draw_indexed = false;
+            if (!logged_first_draw_indexed) {
+                TM_INFO("D3D11 first DrawIndexed: context=%08X indices=%u start=%u",
+                        object.guest, args[1], args[2]);
+                logged_first_draw_indexed = true;
+            }
+            static_cast<ID3D11DeviceContext *>(object.native)->DrawIndexed(
+                args[1], args[2], static_cast<INT>(static_cast<int32_t>(args[3])));
+            return 0;
+        }
+        if (method == 13) {
+            *argument_count = 3;
+            static bool logged_first_draw = false;
+            if (!logged_first_draw) {
+                TM_INFO("D3D11 first Draw: context=%08X vertices=%u start=%u",
+                        object.guest, args[1], args[2]);
+                logged_first_draw = true;
+            }
+            static_cast<ID3D11DeviceContext *>(object.native)->Draw(args[1], args[2]);
+            return 0;
+        }
+        if (method == 7 || method == 16) {
+            *argument_count = 4;
+            if (args[2] > 14 || args[1] > 14 - args[2]) return E_INVALIDARG;
+            std::vector<ID3D11Buffer *> buffers;
+            HRESULT hr = unwrap_guest_interfaces(args[3], args[2], &buffers);
+            if (FAILED(hr)) return hr;
+            auto *context = static_cast<ID3D11DeviceContext *>(object.native);
+            if (method == 7)
+                context->VSSetConstantBuffers(args[1], args[2],
+                    buffers.empty() ? nullptr : buffers.data());
+            else
+                context->PSSetConstantBuffers(args[1], args[2],
+                    buffers.empty() ? nullptr : buffers.data());
+            release_guest_interfaces(&buffers);
+            return 0;
+        }
+        if (method == 8 || method == 25) {
+            *argument_count = 4;
+            if (args[2] > 128 || args[1] > 128 - args[2]) return E_INVALIDARG;
+            std::vector<ID3D11ShaderResourceView *> views;
+            HRESULT hr = unwrap_guest_interfaces(args[3], args[2], &views);
+            if (FAILED(hr)) return hr;
+            auto *context = static_cast<ID3D11DeviceContext *>(object.native);
+            if (method == 8)
+                context->PSSetShaderResources(args[1], args[2],
+                    views.empty() ? nullptr : views.data());
+            else
+                context->VSSetShaderResources(args[1], args[2],
+                    views.empty() ? nullptr : views.data());
+            release_guest_interfaces(&views);
+            return 0;
+        }
+        if (method == 10 || method == 26) {
+            *argument_count = 4;
+            if (args[2] > 16 || args[1] > 16 - args[2]) return E_INVALIDARG;
+            std::vector<ID3D11SamplerState *> samplers;
+            HRESULT hr = unwrap_guest_interfaces(args[3], args[2], &samplers);
+            if (FAILED(hr)) return hr;
+            auto *context = static_cast<ID3D11DeviceContext *>(object.native);
+            if (method == 10)
+                context->PSSetSamplers(args[1], args[2],
+                    samplers.empty() ? nullptr : samplers.data());
+            else
+                context->VSSetSamplers(args[1], args[2],
+                    samplers.empty() ? nullptr : samplers.data());
+            release_guest_interfaces(&samplers);
+            return 0;
+        }
+        if (method == 9 || method == 11 || method == 23
+                || method == 60 || method == 64 || method == 69) {
+            *argument_count = 4;
+            if (args[3]) {
+                TM_WARN("D3D11 shader class instances unsupported: slot=%u count=%u",
+                        method, args[3]);
+                return E_NOTIMPL;
+            }
+            auto *context = static_cast<ID3D11DeviceContext *>(object.native);
+            if (method == 9) {
+                ID3D11PixelShader *shader = nullptr;
+                HRESULT hr = args[1] ? unwrap_interface(args[1], &shader) : S_OK;
+                if (FAILED(hr)) return hr;
+                context->PSSetShader(shader, nullptr, 0);
+                if (shader) shader->Release();
+            } else if (method == 11) {
+                ID3D11VertexShader *shader = nullptr;
+                HRESULT hr = args[1] ? unwrap_interface(args[1], &shader) : S_OK;
+                if (FAILED(hr)) return hr;
+                context->VSSetShader(shader, nullptr, 0);
+                if (shader) shader->Release();
+            } else if (method == 23) {
+                ID3D11GeometryShader *shader = nullptr;
+                HRESULT hr = args[1] ? unwrap_interface(args[1], &shader) : S_OK;
+                if (FAILED(hr)) return hr;
+                context->GSSetShader(shader, nullptr, 0);
+                if (shader) shader->Release();
+            } else if (method == 60) {
+                ID3D11HullShader *shader = nullptr;
+                HRESULT hr = args[1] ? unwrap_interface(args[1], &shader) : S_OK;
+                if (FAILED(hr)) return hr;
+                context->HSSetShader(shader, nullptr, 0);
+                if (shader) shader->Release();
+            } else if (method == 64) {
+                ID3D11DomainShader *shader = nullptr;
+                HRESULT hr = args[1] ? unwrap_interface(args[1], &shader) : S_OK;
+                if (FAILED(hr)) return hr;
+                context->DSSetShader(shader, nullptr, 0);
+                if (shader) shader->Release();
+            } else {
+                ID3D11ComputeShader *shader = nullptr;
+                HRESULT hr = args[1] ? unwrap_interface(args[1], &shader) : S_OK;
+                if (FAILED(hr)) return hr;
+                context->CSSetShader(shader, nullptr, 0);
+                if (shader) shader->Release();
+            }
+            return 0;
+        }
+        if (method == 17) {
+            *argument_count = 2;
+            ID3D11InputLayout *layout = nullptr;
+            HRESULT hr = args[1] ? unwrap_interface(args[1], &layout) : S_OK;
+            if (FAILED(hr)) return hr;
+            static_cast<ID3D11DeviceContext *>(object.native)->IASetInputLayout(layout);
+            if (layout) layout->Release();
+            return 0;
+        }
+        if (method == 18) {
+            *argument_count = 6;
+            UINT count = args[2];
+            if (count > 32 || args[1] > 32 - count || (count && (!args[4] || !args[5]
+                    || !guest_range_valid(args[4], count * sizeof(uint32_t))
+                    || !guest_range_valid(args[5], count * sizeof(uint32_t)))))
+                return E_INVALIDARG;
+            std::vector<ID3D11Buffer *> buffers;
+            HRESULT hr = unwrap_guest_interfaces(args[3], count, &buffers);
+            if (FAILED(hr)) return hr;
+            UINT strides[32]{};
+            UINT offsets[32]{};
+            for (UINT i = 0; i < count; i++) {
+                strides[i] = rd32(args[4] + i * sizeof(uint32_t));
+                offsets[i] = rd32(args[5] + i * sizeof(uint32_t));
+            }
+            static_cast<ID3D11DeviceContext *>(object.native)->IASetVertexBuffers(
+                args[1], count, buffers.empty() ? nullptr : buffers.data(),
+                count ? strides : nullptr, count ? offsets : nullptr);
+            release_guest_interfaces(&buffers);
+            return 0;
+        }
+        if (method == 19) {
+            *argument_count = 4;
+            ID3D11Buffer *buffer = nullptr;
+            HRESULT hr = args[1] ? unwrap_interface(args[1], &buffer) : S_OK;
+            if (FAILED(hr)) return hr;
+            static_cast<ID3D11DeviceContext *>(object.native)->IASetIndexBuffer(
+                buffer, static_cast<DXGI_FORMAT>(args[2]), args[3]);
+            if (buffer) buffer->Release();
+            return 0;
+        }
+        if (method == 24) {
+            *argument_count = 2;
+            static_cast<ID3D11DeviceContext *>(object.native)->IASetPrimitiveTopology(
+                static_cast<D3D11_PRIMITIVE_TOPOLOGY>(args[1]));
+            return 0;
+        }
+        if (method == 33) {
+            *argument_count = 4;
+            UINT count = args[1];
+            if (count > 8) return E_INVALIDARG;
+            std::vector<ID3D11RenderTargetView *> rtvs;
+            HRESULT hr = unwrap_guest_interfaces(args[2], count, &rtvs);
+            if (FAILED(hr)) return hr;
+            ID3D11DepthStencilView *dsv = nullptr;
+            hr = args[3] ? unwrap_interface(args[3], &dsv) : S_OK;
+            if (FAILED(hr)) {
+                release_guest_interfaces(&rtvs);
+                return hr;
+            }
+            static bool logged_first_targets = false;
+            if (!logged_first_targets) {
+                TM_INFO("D3D11 first OMSetRenderTargets: context=%08X count=%u dsv=%08X",
+                        object.guest, count, args[3]);
+                logged_first_targets = true;
+            }
+            static_cast<ID3D11DeviceContext *>(object.native)->OMSetRenderTargets(
+                count, rtvs.empty() ? nullptr : rtvs.data(), dsv);
+            release_guest_interfaces(&rtvs);
+            if (dsv) dsv->Release();
+            return 0;
+        }
+        if (method == 35) {
+            *argument_count = 4;
+            ID3D11BlendState *state = nullptr;
+            HRESULT hr = args[1] ? unwrap_interface(args[1], &state) : S_OK;
+            if (FAILED(hr)) return hr;
+            FLOAT factors[4]{};
+            const FLOAT *factor_ptr = nullptr;
+            if (args[2]) {
+                if (!guest_range_valid(args[2], sizeof(factors))) {
+                    if (state) state->Release();
+                    return E_POINTER;
+                }
+                std::memcpy(factors, G2H(args[2]), sizeof(factors));
+                factor_ptr = factors;
+            }
+            static_cast<ID3D11DeviceContext *>(object.native)->OMSetBlendState(
+                state, factor_ptr, args[3]);
+            if (state) state->Release();
+            return 0;
+        }
+        if (method == 36) {
+            *argument_count = 3;
+            ID3D11DepthStencilState *state = nullptr;
+            HRESULT hr = args[1] ? unwrap_interface(args[1], &state) : S_OK;
+            if (FAILED(hr)) return hr;
+            static_cast<ID3D11DeviceContext *>(object.native)->OMSetDepthStencilState(
+                state, args[2]);
+            if (state) state->Release();
+            return 0;
+        }
+        if (method == 43) {
+            *argument_count = 2;
+            ID3D11RasterizerState *state = nullptr;
+            HRESULT hr = args[1] ? unwrap_interface(args[1], &state) : S_OK;
+            if (FAILED(hr)) return hr;
+            static_cast<ID3D11DeviceContext *>(object.native)->RSSetState(state);
+            if (state) state->Release();
+            return 0;
+        }
+        if (method == 44) {
+            *argument_count = 3;
+            UINT count = args[1];
+            if (count > 16 || (count && (!args[2]
+                    || !guest_range_valid(args[2], count * 24))))
+                return E_INVALIDARG;
+            D3D11_VIEWPORT viewports[16]{};
+            if (count)
+                std::memcpy(viewports, G2H(args[2]), count * sizeof(D3D11_VIEWPORT));
+            static_cast<ID3D11DeviceContext *>(object.native)->RSSetViewports(
+                count, count ? viewports : nullptr);
+            return 0;
+        }
+        if (method == 45) {
+            *argument_count = 3;
+            UINT count = args[1];
+            if (count > 16 || (count && (!args[2]
+                    || !guest_range_valid(args[2], count * 16))))
+                return E_INVALIDARG;
+            D3D11_RECT rects[16]{};
+            if (count)
+                std::memcpy(rects, G2H(args[2]), count * sizeof(D3D11_RECT));
+            static_cast<ID3D11DeviceContext *>(object.native)->RSSetScissorRects(
+                count, count ? rects : nullptr);
+            return 0;
+        }
+        if (method == 46) {
+            *argument_count = 9;
+            if (!args[1] || !args[6]) return E_INVALIDARG;
+            ID3D11Resource *dst = nullptr;
+            HRESULT hr = unwrap_interface(args[1], &dst);
+            if (FAILED(hr)) return hr;
+            ID3D11Resource *src = nullptr;
+            hr = unwrap_interface(args[6], &src);
+            if (FAILED(hr)) {
+                dst->Release();
+                return hr;
+            }
+            D3D11_BOX box{};
+            const D3D11_BOX *box_ptr = nullptr;
+            if (args[8]) {
+                if (!guest_range_valid(args[8], sizeof(box))) {
+                    dst->Release();
+                    src->Release();
+                    return E_POINTER;
+                }
+                std::memcpy(&box, G2H(args[8]), sizeof(box));
+                box_ptr = &box;
+            }
+            static_cast<ID3D11DeviceContext *>(object.native)->CopySubresourceRegion(
+                dst, args[2], args[3], args[4], args[5], src, args[7], box_ptr);
+            dst->Release();
+            src->Release();
+            return 0;
+        }
+        if (method == 47) {
+            *argument_count = 3;
+            if (!args[1] || !args[2]) return E_INVALIDARG;
+            ID3D11Resource *dst = nullptr;
+            HRESULT hr = unwrap_interface(args[1], &dst);
+            if (FAILED(hr)) return hr;
+            ID3D11Resource *src = nullptr;
+            hr = unwrap_interface(args[2], &src);
+            if (FAILED(hr)) {
+                dst->Release();
+                return hr;
+            }
+            static bool logged_first_copy_resource = false;
+            if (!logged_first_copy_resource) {
+                TM_INFO("D3D11 first CopyResource: context=%08X dst=%08X src=%08X",
+                        object.guest, args[1], args[2]);
+                logged_first_copy_resource = true;
+            }
+            static_cast<ID3D11DeviceContext *>(object.native)->CopyResource(dst, src);
+            dst->Release();
+            src->Release();
+            return 0;
+        }
+        if (method == 50) {
+            *argument_count = 3;
+            if (!args[1] || !args[2]
+                    || !guest_range_valid(args[2], sizeof(FLOAT) * 4))
+                return E_POINTER;
+            ID3D11RenderTargetView *view = nullptr;
+            HRESULT hr = unwrap_interface(args[1], &view);
+            if (FAILED(hr)) return hr;
+            FLOAT color[4];
+            std::memcpy(color, G2H(args[2]), sizeof(color));
+            static_cast<ID3D11DeviceContext *>(object.native)->ClearRenderTargetView(
+                view, color);
+            view->Release();
+            return 0;
+        }
+        if (method == 53) {
+            *argument_count = 5;
+            ID3D11DepthStencilView *view = nullptr;
+            HRESULT hr = unwrap_interface(args[1], &view);
+            if (FAILED(hr)) return hr;
+            FLOAT depth;
+            std::memcpy(&depth, &args[3], sizeof(depth));
+            static_cast<ID3D11DeviceContext *>(object.native)->ClearDepthStencilView(
+                view, args[2], depth, static_cast<UINT8>(args[4]));
+            view->Release();
+            return 0;
+        }
+        if (method == 58) {
+            *argument_count = 3;
+            if (!args[1]) {
+                TM_WARN("D3D11 ExecuteCommandList received a null command list");
+                return E_INVALIDARG;
+            }
+            ID3D11CommandList *command_list = nullptr;
+            HRESULT hr = unwrap_interface(args[1], &command_list);
+            if (FAILED(hr)) {
+                TM_WARN("D3D11 ExecuteCommandList cannot unwrap list=%08X hr=%08X",
+                        args[1], static_cast<uint32_t>(hr));
+                return hr;
+            }
+            static bool logged_first_execute_command_list = false;
+            if (!logged_first_execute_command_list) {
+                TM_INFO("D3D11 first ExecuteCommandList: context=%08X list=%08X restore=%u",
+                        object.guest, args[1], args[2]);
+                logged_first_execute_command_list = true;
+            }
+            static_cast<ID3D11DeviceContext *>(object.native)->ExecuteCommandList(
+                command_list, args[2]);
+            command_list->Release();
+            return 0;
+        }
+        if (method == 114) {
+            *argument_count = 3;
+            if (!args[2] || !guest_range_valid(args[2], sizeof(uint32_t)))
+                return E_POINTER;
+            wr32(args[2], 0);
+
+            ID3D11CommandList *command_list = nullptr;
+            HRESULT hr = static_cast<ID3D11DeviceContext *>(object.native)
+                ->FinishCommandList(args[1], &command_list);
+            if (FAILED(hr)) {
+                if (command_list) command_list->Release();
+                TM_WARN("D3D11 FinishCommandList failed: context=%08X restore=%u hr=%08X",
+                        object.guest, args[1], static_cast<uint32_t>(hr));
+                return hr;
+            }
+            if (!command_list) {
+                TM_ERR("D3D11 FinishCommandList succeeded without a command list");
+                return E_FAIL;
+            }
+
+            uint32_t guest_command_list = wrap_native(command_list, AC_D3D11_CHILD);
+            if (!guest_command_list) {
+                TM_ERR("D3D11 FinishCommandList could not wrap the command list");
+                return E_OUTOFMEMORY;
+            }
+            wr32(args[2], guest_command_list);
+            static bool logged_first_finish_command_list = false;
+            if (!logged_first_finish_command_list) {
+                TM_INFO("D3D11 first FinishCommandList: context=%08X list=%08X restore=%u",
+                        object.guest, guest_command_list, args[1]);
+                logged_first_finish_command_list = true;
+            }
+            return hr;
+        }
         if (method == 14) {
             *argument_count = 6;
             if (!args[1] || !args[5] || !guest_range_valid(args[5], 12))
@@ -978,6 +2070,9 @@ context_methods = r'''    case AC_D3D11_CONTEXT:
         }
         break;
 '''
+context_extra_methods = context_methods[
+    len("    case AC_D3D11_CONTEXT:\n"):context_methods.index("        if (method == 14) {")
+]
 replace_once(
     bridge,
     "    case AC_D3D11_CONTEXT:\n"
@@ -993,6 +2088,32 @@ replace_once(
     "        break;\n",
     context_methods,
     "D3D11 Map called twice without Unmap",
+)
+replace_once(
+    bridge,
+    "    case AC_D3D11_CONTEXT:\n"
+    "        if (method == 14) {\n",
+    "    case AC_D3D11_CONTEXT:\n" + context_extra_methods
+    + "        if (method == 14) {\n",
+    "static_cast<ID3D11DeviceContext *>(object.native)->Draw(args[1], args[2]);",
+)
+
+command_list_context_methods = context_methods[
+    context_methods.index("        if (method == 58) {"):
+    context_methods.index("        if (method == 14) {")
+]
+replace_once(
+    bridge,
+    "            view->Release();\n"
+    "            return 0;\n"
+    "        }\n"
+    "        if (method == 14) {\n",
+    "            view->Release();\n"
+    "            return 0;\n"
+    "        }\n"
+    + command_list_context_methods
+    + "        if (method == 14) {\n",
+    "D3D11 first FinishCommandList:",
 )
 
 resource_methods = r'''        if (kind == AC_D3D11_RESOURCE && method >= 7 && method <= 10) {
@@ -1034,10 +2155,35 @@ replace_once(
     bridge,
     "        ID3D11DeviceChild *child = nullptr;\n"
     "        if (method >= 3 && method <= 6) {\n",
-    resource_methods
+    "        if (kind == AC_D3D11_CHILD && method == 7) {\n"
+    "            *argument_count = 1;\n"
+    "            ID3D11CommandList *command_list = nullptr;\n"
+    "            HRESULT hr = unwrap_interface(args[0], &command_list);\n"
+    "            if (FAILED(hr)) return hr;\n"
+    "            UINT flags = command_list->GetContextFlags();\n"
+    "            command_list->Release();\n"
+    "            return flags;\n"
+    "        }\n"
+    + resource_methods
     + "        ID3D11DeviceChild *child = nullptr;\n"
     "        if (method >= 3 && method <= 6) {\n",
     "kind == AC_D3D11_RESOURCE && method >= 7",
+)
+
+replace_once(
+    bridge,
+    "        ID3D11DeviceChild *child = nullptr;\n",
+    "        if (kind == AC_D3D11_CHILD && method == 7) {\n"
+    "            *argument_count = 1;\n"
+    "            ID3D11CommandList *command_list = nullptr;\n"
+    "            HRESULT hr = unwrap_interface(args[0], &command_list);\n"
+    "            if (FAILED(hr)) return hr;\n"
+    "            UINT flags = command_list->GetContextFlags();\n"
+    "            command_list->Release();\n"
+    "            return flags;\n"
+    "        }\n"
+    "        ID3D11DeviceChild *child = nullptr;\n",
+    "kind == AC_D3D11_CHILD && method == 7",
 )
 
 replace_once(
@@ -1149,6 +2295,961 @@ replace_once(
 )
 
 activity = "android/app/src/main/java/ch/plum/ac2recomp/MainActivity.java"
+touchpad = "android/app/src/main/java/ch/plum/ac2recomp/TouchPad.java"
+d3d9_glue = "gfx/d3d9/d3d9_glue.cpp"
+presenter = "third_party/dxvk-native/src/vulkan/vulkan_presenter.cpp"
+swapchain = "third_party/dxvk-native/src/d3d11/d3d11_swapchain.cpp"
+swapchain_header = "third_party/dxvk-native/src/d3d11/d3d11_swapchain.h"
+dxgi_factory = "third_party/dxvk-native/src/dxgi/dxgi_factory.cpp"
+replace_once(
+    touchpad,
+    ' * Custom AC2 on-screen touch gamepad layout:\n'
+    ' *   - Top-left: PAUSE (START), MAP (BACK), CAM (RS / Parkour Mode), CONFIRM (A)\n'
+    ' *   - Mid-left: Crosshair target-lock button (LT) + floating/idle left analog stick\n'
+    ' *   - Top-right: MEDS (D-Left), BLADE (D-Up), SWORD (D-Right), FISTS (D-Down)\n'
+    ' *   - Upper-right: INV (RB), MOVIE (LS), CENTER (LB)\n'
+    ' *   - Lower-right: PROFILE (RT high-profile toggle), HEAD (Y), PUNCH (X), GENTLE (B), FEET (A)\n'
+    ' *   - Free right-screen drag turns the camera (right analog stick).\n',
+    " * Translucent Xbox-style touch controls mapped to the game's XInput actions.\n",
+    "Translucent Xbox-style touch controls",
+)
+replace_once(
+    touchpad,
+    '        final String label;\n'
+    '        final int bit;\n'
+    '        final Shape shape;\n'
+    '        final boolean right;\n'
+    '        final float fx, fy, fw, fh; // for CIRCLE/CROSSHAIR: fw=radius*2, fh=radius*2\n'
+    '        float cx, cy, hw, hh;\n'
+    '        int pointer = -1;\n'
+    '\n'
+    '        Btn(String label, int bit, Shape shape, boolean right, float fx, float fy, float fw, float fh) {\n'
+    '            this.label = label;\n'
+    '            this.bit = bit;\n',
+    '        final String label, hint;\n'
+    '        final int bit;\n'
+    '        final Shape shape;\n'
+    '        final boolean right;\n'
+    '        final float fx, fy, fw, fh; // for CIRCLE/CROSSHAIR: fw=radius*2, fh=radius*2\n'
+    '        float cx, cy, hw, hh;\n'
+    '        int pointer = -1;\n'
+    '\n'
+    '        Btn(String label, int bit, Shape shape, boolean right, float fx, float fy, float fw, float fh) {\n'
+    '            this(label, "", bit, shape, right, fx, fy, fw, fh);\n'
+    '        }\n'
+    '\n'
+    '        Btn(String label, String hint, int bit, Shape shape, boolean right, float fx, float fy, float fw, float fh) {\n'
+    '            this.label = label;\n'
+    '            this.hint = hint;\n'
+    '            this.bit = bit;\n',
+    "final String label, hint;",
+)
+replace_once(
+    touchpad,
+    '    private final Btn[] btns = {\n'
+    '            // Left cluster\n'
+    '            new Btn("PAUSE",   START,  Shape.RECT,      false, 0.200f, 0.145f, 0.180f, 0.092f),\n'
+    '            new Btn("MAP",     BACK,   Shape.RECT,      false, 0.405f, 0.145f, 0.180f, 0.092f),\n'
+    '            new Btn("CAM",     RS,     Shape.CIRCLE,    false, 0.600f, 0.145f, 0.142f, 0.142f),\n'
+    '            new Btn("CONFIRM", A,      Shape.RECT,      false, 0.200f, 0.280f, 0.180f, 0.092f),\n'
+    '            new Btn("",        LT,     Shape.CROSSHAIR, false, 0.560f, 0.485f, 0.138f, 0.138f),\n'
+    '\n'
+    '            // Right top weapon bar (D-pad)\n'
+    '            new Btn("MEDS",    DLEFT,  Shape.RECT,      true,  0.710f, 0.170f, 0.160f, 0.086f),\n'
+    '            new Btn("BLADE",   DUP,    Shape.RECT,      true,  0.530f, 0.170f, 0.160f, 0.086f),\n'
+    '            new Btn("SWORD",   DRIGHT, Shape.RECT,      true,  0.350f, 0.170f, 0.160f, 0.086f),\n'
+    '            new Btn("FISTS",   DDOWN,  Shape.RECT,      true,  0.170f, 0.170f, 0.160f, 0.086f),\n'
+    '\n'
+    '            // Right utility row\n'
+    '            new Btn("INV",     RB,     Shape.CIRCLE,    true,  0.590f, 0.305f, 0.138f, 0.138f),\n'
+    '            new Btn("MOVIE",   LS,     Shape.PILL,      true,  0.385f, 0.292f, 0.182f, 0.090f),\n'
+    '            new Btn("CENTER",  LB,     Shape.PILL,      true,  0.170f, 0.292f, 0.182f, 0.090f),\n'
+    '\n'
+    '            // Right action cluster (High Profile + Head/Punch/Gentle/Feet diamond)\n'
+    '            new Btn("PROFILE", RT,     Shape.CIRCLE,    true,  0.505f, 0.510f, 0.140f, 0.140f),\n'
+    '            new Btn("HEAD",    Y,      Shape.CIRCLE,    true,  0.245f, 0.505f, 0.154f, 0.154f),\n'
+    '            new Btn("PUNCH",   X,      Shape.CIRCLE,    true,  0.375f, 0.640f, 0.154f, 0.154f),\n'
+    '            new Btn("GENTLE",  B,      Shape.CIRCLE,    true,  0.115f, 0.640f, 0.154f, 0.154f),\n'
+    '            new Btn("FEET",    A,      Shape.CIRCLE,    true,  0.245f, 0.780f, 0.154f, 0.154f),\n'
+    '    };\n',
+    '    private final Btn[] btns = {\n'
+    '            new Btn("LT", "LOCK", LT, Shape.PILL, false, 0.18f, 0.13f, 0.30f, 0.085f),\n'
+    '            new Btn("LB", "CENTER", LB, Shape.PILL, false, 0.48f, 0.13f, 0.26f, 0.085f),\n'
+    '            new Btn("RB", "INVENTORY", RB, Shape.PILL, true, 0.48f, 0.13f, 0.26f, 0.085f),\n'
+    '            new Btn("RT", "PROFILE", RT, Shape.PILL, true, 0.18f, 0.13f, 0.30f, 0.085f),\n'
+    '            new Btn("VIEW", "MAP", BACK, Shape.PILL, false, 0.97f, 0.22f, 0.15f, 0.075f),\n'
+    '            new Btn("MENU", "PAUSE", START, Shape.PILL, true, 0.97f, 0.22f, 0.15f, 0.075f),\n'
+    '            new Btn("↑", "BLADE", DUP, Shape.PILL, false, 0.70f, 0.47f, 0.10f, 0.10f),\n'
+    '            new Btn("↓", "FISTS", DDOWN, Shape.PILL, false, 0.70f, 0.67f, 0.10f, 0.10f),\n'
+    '            new Btn("←", "MEDS", DLEFT, Shape.PILL, false, 0.56f, 0.57f, 0.10f, 0.10f),\n'
+    '            new Btn("→", "SWORD", DRIGHT, Shape.PILL, false, 0.84f, 0.57f, 0.10f, 0.10f),\n'
+    '            new Btn("Y", "HEAD", Y, Shape.CIRCLE, true, 0.28f, 0.40f, 0.12f, 0.12f),\n'
+    '            new Btn("X", "PUNCH", X, Shape.CIRCLE, true, 0.12f, 0.56f, 0.12f, 0.12f),\n'
+    '            new Btn("B", "GENTLE", B, Shape.CIRCLE, true, 0.44f, 0.56f, 0.12f, 0.12f),\n'
+    '            new Btn("A", "FEET", A, Shape.CIRCLE, true, 0.28f, 0.72f, 0.12f, 0.12f),\n'
+    '            new Btn("L3", "MOVIE", LS, Shape.PILL, false, 0.50f, 0.30f, 0.20f, 0.07f),\n'
+    '            new Btn("R3", "CAMERA", RS, Shape.PILL, true, 0.50f, 0.30f, 0.20f, 0.07f),\n'
+    '    };\n',
+    'new Btn("LT", "LOCK"',
+)
+replace_once(
+    touchpad,
+    '    private float stickX0, stickY0, stickX, stickY, camX, camY;\n',
+    '    private float stickX0, stickY0, stickX, stickY, camStartX, camStartY, camX, camY;\n',
+    "camStartX, camStartY",
+)
+replace_once(
+    touchpad,
+    '                    camPointer = id; camX = x; camY = y; camDx = camDy = 0; camLast = e.getEventTime();\n',
+    '                    camPointer = id; camStartX = camX = x; camStartY = camY = y; camDx = camDy = 0; camLast = e.getEventTime();\n',
+    "camStartX = camX = x",
+)
+replace_once(
+    touchpad,
+    '    @Override protected void onDraw(Canvas c) {\n',
+    '    private int faceColor(int bit) {\n'
+    '        switch (bit) {\n'
+    '            case A: return Color.rgb(80, 190, 110);\n'
+    '            case B: return Color.rgb(220, 82, 82);\n'
+    '            case X: return Color.rgb(80, 145, 225);\n'
+    '            case Y: return Color.rgb(230, 195, 72);\n'
+    '            default: return 0;\n'
+    '        }\n'
+    '    }\n'
+    '\n'
+    '    private void drawStick(Canvas c, float cx, float cy, float r, boolean active, float dx, float dy) {\n'
+    '        float len = (float) Math.hypot(dx, dy);\n'
+    '        if (len > r) { dx = dx / len * r; dy = dy / len * r; }\n'
+    '        fill.setColor(Color.argb(100, 10, 12, 18));\n'
+    '        c.drawCircle(cx, cy, r, fill);\n'
+    '        ring.setColor(Color.argb(active ? 235 : 205, 220, 226, 236));\n'
+    '        c.drawCircle(cx, cy, r, ring);\n'
+    '        float knobR = r * 0.56f;\n'
+    '        fill.setColor(Color.argb(active ? 185 : 145, 74, 82, 96));\n'
+    '        c.drawCircle(cx + dx, cy + dy, knobR, fill);\n'
+    '        ring.setColor(Color.argb(active ? 245 : 215, 226, 232, 242));\n'
+    '        c.drawCircle(cx + dx, cy + dy, knobR, ring);\n'
+    '    }\n'
+    '\n'
+    '    @Override protected void onDraw(Canvas c) {\n',
+    "private int faceColor(int bit)",
+)
+replace_once(
+    touchpad,
+    '            int strokeCol = latched ? Color.argb(245, 255, 196, 0)\n'
+    '                    : pressed ? Color.argb(245, 255, 255, 255)\n'
+    '                    : Color.argb(205, 220, 226, 236);\n'
+    '            int fillCol = latched ? Color.argb(120, 255, 196, 0)\n'
+    '                    : pressed ? Color.argb(120, 255, 255, 255)\n'
+    '                    : Color.argb(105, 10, 12, 18);\n'
+    '            int labelCol = latched ? Color.argb(255, 255, 228, 110)\n'
+    '                    : pressed ? Color.argb(255, 255, 255, 255)\n'
+    '                    : Color.argb(235, 240, 244, 250);\n',
+    '            int face = faceColor(b.bit);\n'
+    '            int strokeCol = latched ? Color.argb(245, 255, 196, 0)\n'
+    '                    : pressed ? Color.argb(245, 255, 255, 255)\n'
+    '                    : Color.argb(205, 220, 226, 236);\n'
+    '            int fillCol = latched ? Color.argb(120, 255, 196, 0)\n'
+    '                    : pressed ? Color.argb(120, 255, 255, 255)\n'
+    '                    : Color.argb(105, 10, 12, 18);\n'
+    '            int labelCol = latched ? Color.argb(255, 255, 228, 110)\n'
+    '                    : pressed ? Color.argb(255, 255, 255, 255)\n'
+    '                    : Color.argb(235, 240, 244, 250);\n'
+    '            if (face != 0) {\n'
+    '                strokeCol = Color.argb(pressed ? 255 : 220, Color.red(face), Color.green(face), Color.blue(face));\n'
+    '                fillCol = Color.argb(pressed ? 220 : 135, Color.red(face), Color.green(face), Color.blue(face));\n'
+    '            }\n',
+    "int face = faceColor(b.bit)",
+)
+replace_once(
+    touchpad,
+    '                c.drawRect(rectTmp, fill);\n'
+    '                c.drawRect(rectTmp, ring);\n',
+    '                c.drawRoundRect(rectTmp, b.hh * 0.45f, b.hh * 0.45f, fill);\n'
+    '                c.drawRoundRect(rectTmp, b.hh * 0.45f, b.hh * 0.45f, ring);\n',
+    "b.hh * 0.45f",
+)
+replace_once(
+    touchpad,
+    '            if (b.shape == Shape.CROSSHAIR) {\n'
+    '                drawCrosshair(c, b.cx, b.cy, b.hw, labelCol);\n'
+    '            } else if (!b.label.isEmpty()) {\n'
+    '                text.setColor(labelCol);\n'
+    '                float sz = h * 0.034f;\n'
+    '                text.setTextSize(sz);\n'
+    '                float maxW = (b.shape == Shape.CIRCLE ? b.hw * 1.62f : b.hw * 1.72f);\n'
+    '                float tw = text.measureText(b.label);\n'
+    '                if (tw > maxW && tw > 0f) text.setTextSize(sz * (maxW / tw));\n'
+    '                Paint.FontMetrics fm = text.getFontMetrics();\n'
+    '                float baseline = b.cy - (fm.ascent + fm.descent) * 0.5f;\n'
+    '                c.drawText(b.label, b.cx, baseline, text);\n'
+    '            }\n',
+    '            if (b.shape == Shape.CROSSHAIR) {\n'
+    '                drawCrosshair(c, b.cx, b.cy, b.hw, labelCol);\n'
+    '            } else if (!b.hint.isEmpty()) {\n'
+    '                text.setColor(labelCol);\n'
+    '                text.setTextSize(h * (face != 0 ? 0.046f : 0.024f));\n'
+    '                c.drawText(b.label, b.cx, b.cy - h * 0.006f, text);\n'
+    '                text.setTextSize(h * 0.014f);\n'
+    '                c.drawText(b.hint, b.cx, b.cy + h * 0.025f, text);\n'
+    '            } else if (!b.label.isEmpty()) {\n'
+    '                text.setColor(labelCol);\n'
+    '                float sz = h * (face != 0 ? 0.046f : 0.030f);\n'
+    '                text.setTextSize(sz);\n'
+    '                float maxW = (b.shape == Shape.CIRCLE ? b.hw * 1.62f : b.hw * 1.72f);\n'
+    '                float tw = text.measureText(b.label);\n'
+    '                if (tw > maxW && tw > 0f) text.setTextSize(sz * (maxW / tw));\n'
+    '                Paint.FontMetrics fm = text.getFontMetrics();\n'
+    '                float baseline = b.cy - (fm.ascent + fm.descent) * 0.5f;\n'
+    '                c.drawText(b.label, b.cx, baseline, text);\n'
+    '            }\n',
+    "text.setTextSize(h * 0.014f)",
+)
+replace_once(
+    touchpad,
+    '        // Left analog stick (double-ring with filled inner thumbstick knob)\n'
+    '        float r = stickRadius();\n'
+    '        float sx0 = stickPointer >= 0 ? stickX0 : Math.min(getWidth() * 0.16f, h * 0.29f);\n'
+    '        float sy0 = stickPointer >= 0 ? stickY0 : h * 0.715f;\n'
+    '        float dx = 0f, dy = 0f;\n'
+    '        if (stickPointer >= 0) {\n'
+    '            dx = stickX - stickX0;\n'
+    '            dy = stickY - stickY0;\n'
+    '            float len = (float) Math.hypot(dx, dy);\n'
+    '            if (len > r) { dx = dx / len * r; dy = dy / len * r; }\n'
+    '        }\n'
+    '        fill.setColor(Color.argb(95, 10, 12, 18));\n'
+    '        c.drawCircle(sx0, sy0, r, fill);\n'
+    '        ring.setColor(Color.argb(stickPointer >= 0 ? 235 : 200, 220, 226, 236));\n'
+    '        c.drawCircle(sx0, sy0, r, ring);\n'
+    '\n'
+    '        float knobR = r * 0.56f;\n'
+    '        fill.setColor(Color.argb(stickPointer >= 0 ? 180 : 140, 88, 94, 106));\n'
+    '        c.drawCircle(sx0 + dx, sy0 + dy, knobR, fill);\n'
+    '        ring.setColor(Color.argb(stickPointer >= 0 ? 245 : 210, 226, 232, 242));\n'
+    '        c.drawCircle(sx0 + dx, sy0 + dy, knobR, ring);\n',
+    '        float r = stickRadius();\n'
+    '        float sx0 = stickPointer >= 0 ? stickX0 : Math.min(getWidth() * 0.16f, h * 0.29f);\n'
+    '        float sy0 = stickPointer >= 0 ? stickY0 : h * 0.72f;\n'
+    '        float dx = stickPointer >= 0 ? stickX - stickX0 : 0f;\n'
+    '        float dy = stickPointer >= 0 ? stickY - stickY0 : 0f;\n'
+    '        drawStick(c, sx0, sy0, r, stickPointer >= 0, dx, dy);\n'
+    '\n'
+    '        float rsx = camPointer >= 0 ? camStartX : getWidth() - Math.min(getWidth() * 0.16f, h * 0.29f);\n'
+    '        float rsy = camPointer >= 0 ? camStartY : h * 0.72f;\n'
+    '        float rdx = camPointer >= 0 ? camX - camStartX : 0f;\n'
+    '        float rdy = camPointer >= 0 ? camY - camStartY : 0f;\n'
+    '        drawStick(c, rsx, rsy, r * 0.72f, camPointer >= 0, rdx, rdy);\n',
+    "drawStick(c, rsx, rsy",
+)
+replace_once(
+    touchpad,
+    '    private float stickRadius() { return getHeight() * 0.160f; }\n',
+    '    private float stickRadius() { return getHeight() * 0.135f; }\n',
+    "getHeight() * 0.135f",
+)
+replace_once(
+    touchpad,
+    '        float rsx = camPointer >= 0 ? camStartX : getWidth() - Math.min(getWidth() * 0.16f, h * 0.29f);\n',
+    '        float rsx = camPointer >= 0 ? camStartX : getWidth() - h * 0.80f;\n',
+    "getWidth() - h * 0.80f",
+)
+remove_if_present(touchpad, '    private boolean highProfile;\n', "highProfile field removed")
+remove_if_present(touchpad, '                    if (b.bit == RT) highProfile = !highProfile;\n', "highProfile toggle removed")
+replace_once(
+    touchpad,
+    '        stickPointer = camPointer = -1; camDx = camDy = 0; highProfile = false;\n',
+    '        stickPointer = camPointer = -1;\n',
+    '        stickPointer = camPointer = -1;\n',
+)
+replace_once(
+    touchpad,
+    '        int buttons = 0, lt = 0, rt = highProfile ? 255 : 0, lx = 0, ly = 0, rx = 0, ry = 0;\n',
+    '        int buttons = 0, lt = 0, rt = 0, lx = 0, ly = 0, rx = 0, ry = 0;\n',
+    'int buttons = 0, lt = 0, rt = 0',
+)
+replace_once(
+    touchpad,
+    '            if (b.bit == LT) lt = 255; else if (b.bit != RT) buttons |= b.bit;\n',
+    '            if (b.bit == LT) lt = 255;\n'
+    '            else if (b.bit == RT) rt = 255;\n'
+    '            else buttons |= b.bit;\n',
+    'else if (b.bit == RT) rt = 255;',
+)
+replace_once(
+    touchpad,
+    '            boolean latched = (b.bit == RT && highProfile);\n'
+    '            boolean pressed = (b.pointer >= 0);\n'
+    '            boolean on = pressed || latched;\n',
+    '            boolean pressed = b.pointer >= 0;\n',
+    'boolean pressed = b.pointer >= 0;',
+)
+replace_once(
+    touchpad,
+    '            int strokeCol = latched ? Color.argb(245, 255, 196, 0)\n'
+    '                    : pressed ? Color.argb(245, 255, 255, 255)\n'
+    '                    : Color.argb(205, 220, 226, 236);\n'
+    '            int fillCol = latched ? Color.argb(120, 255, 196, 0)\n'
+    '                    : pressed ? Color.argb(120, 255, 255, 255)\n'
+    '                    : Color.argb(105, 10, 12, 18);\n'
+    '            int labelCol = latched ? Color.argb(255, 255, 228, 110)\n'
+    '                    : pressed ? Color.argb(255, 255, 255, 255)\n'
+    '                    : Color.argb(235, 240, 244, 250);\n',
+    '            int strokeCol = pressed ? Color.argb(245, 255, 255, 255)\n'
+    '                    : Color.argb(205, 220, 226, 236);\n'
+    '            int fillCol = pressed ? Color.argb(120, 255, 255, 255)\n'
+    '                    : Color.argb(105, 10, 12, 18);\n'
+    '            int labelCol = pressed ? Color.argb(255, 255, 255, 255)\n'
+    '                    : Color.argb(235, 240, 244, 250);\n',
+    'int strokeCol = pressed ? Color.argb(245, 255, 255, 255)',
+)
+remove_if_present(
+    touchpad,
+    '    private float camDx, camDy;                 // smoothed drag speed -> right stick\n',
+    "right-stick velocity field removed",
+)
+remove_if_present(touchpad, '    private long camLast;\n', "camLast field removed")
+remove_if_present(
+    touchpad,
+    '                    camDx = camDy = 0; camLast = e.getEventTime();\n',
+    "right-stick down velocity removed",
+)
+replace_once(
+    touchpad,
+    '                    camPointer = id; camStartX = camX = x; camStartY = camY = y; camDx = camDy = 0; camLast = e.getEventTime();\n',
+    '                    camPointer = id; camStartX = camX = x; camStartY = camY = y;\n',
+    '                    camPointer = id; camStartX = camX = x; camStartY = camY = y;\n',
+)
+replace_once(
+    touchpad,
+    '                        float dt = Math.max(8f, e.getEventTime() - camLast);\n'
+    '                        float vx = (nx - camX) / dt, vy = (ny - camY) / dt;\n'
+    '                        camDx = camDx * 0.5f + vx * 0.5f; camDy = camDy * 0.5f + vy * 0.5f;\n'
+    '                        camX = nx; camY = ny; camLast = e.getEventTime();\n',
+    '                        camX = e.getX(i); camY = e.getY(i);\n',
+    'camX = e.getX(i); camY = e.getY(i);',
+)
+replace_once(
+    touchpad,
+    '                    camPointer = -1; camMoved = false; camDx = camDy = 0;\n',
+    '                    camPointer = -1;\n',
+    '                    camPointer = -1;\n',
+)
+replace_once(
+    touchpad,
+    '            rx = clamp(camDx / 1.2f * 32767f); ry = clamp(-camDy / 1.2f * 32767f);\n',
+    '            float r = stickRadius() * 0.72f;\n'
+    '            float dx = (camX - camStartX) / r, dy = (camY - camStartY) / r;\n'
+    '            float len = (float) Math.hypot(dx, dy);\n'
+    '            if (len > 1f) { dx /= len; dy /= len; }\n'
+    '            rx = clamp(dx * 32767f); ry = clamp(-dy * 32767f);\n',
+    'float dx = (camX - camStartX) / r',
+)
+remove_if_present(
+    touchpad,
+    '        if (camPointer >= 0 && (camDx != 0 || camDy != 0)) {\n'
+    '            removeCallbacks(decay); postDelayed(decay, 40);\n'
+    '        }\n',
+    "right-stick decay scheduling removed",
+)
+remove_if_present(
+    touchpad,
+    '    private final Runnable decay = () -> {\n'
+    '        if (camPointer < 0) return;\n'
+    '        camDx *= 0.6f; camDy *= 0.6f;\n'
+    '        if (Math.abs(camDx) < 0.02f && Math.abs(camDy) < 0.02f) { camDx = camDy = 0; }\n'
+    '        report();\n'
+    '    };\n',
+    "right-stick decay task removed",
+)
+replace_once(
+    d3d9_glue,
+    'extern "C" uint32_t tm_gfx_present_count(void) { return g_presents.load(); }\n',
+    'extern "C" uint32_t tm_gfx_present_count(void) { return g_presents.load(); }\n'
+    'extern "C" void tm_gfx_note_present(void) { g_presents.fetch_add(1, std::memory_order_relaxed); }\n',
+    "tm_gfx_note_present",
+)
+replace_once(
+    bridge,
+    '#include <algorithm>\n',
+    '#include <algorithm>\n'
+    '#include <atomic>\n',
+    "#include <atomic>",
+)
+replace_once(
+    bridge,
+    'HWND dxvkAndroidGetWindowHandle();\n',
+    'HWND dxvkAndroidGetWindowHandle();\n'
+    'void tm_gfx_note_present();\n',
+    "void tm_gfx_note_present();",
+)
+replace_once(
+    bridge,
+    '            return static_cast<IDXGIFactory *>(object.native)->MakeWindowAssociation(\n'
+    '                reinterpret_cast<HWND>(static_cast<uintptr_t>(args[1])), args[2]);\n',
+    '            HRESULT hr = static_cast<IDXGIFactory *>(object.native)->MakeWindowAssociation(\n'
+    '                reinterpret_cast<HWND>(static_cast<uintptr_t>(args[1])), args[2]);\n'
+    '            static std::atomic<uint32_t> association_count{0};\n'
+    '            uint32_t count = association_count.fetch_add(1, std::memory_order_relaxed) + 1;\n'
+    '            if (count <= 3 || count % 100 == 0) {\n'
+    '                recomp_cpu_t *cpu = RECOMP_CPU_GLOBAL;\n'
+    '                TM_INFO("DXGI MakeWindowAssociation #%u caller=%08X flags=%08X hr=%08X",\n'
+    '                        count, cpu ? cpu->c_guest_pc : 0, args[2], static_cast<uint32_t>(hr));\n'
+    '            }\n'
+    '            return hr;\n',
+    "DXGI MakeWindowAssociation #",
+)
+replace_once(
+    bridge,
+    '            hr = factory->CreateSwapChain(device, &desc, &swapchain);\n'
+    '            uint32_t guest = SUCCEEDED(hr) ? wrap_native(swapchain, AC_DXGI_SWAPCHAIN) : 0;\n',
+    '            static std::atomic<uint32_t> swapchain_create_count{0};\n'
+    '            uint32_t count = swapchain_create_count.fetch_add(1, std::memory_order_relaxed) + 1;\n'
+    '            recomp_cpu_t *cpu = RECOMP_CPU_GLOBAL;\n'
+    '            hr = factory->CreateSwapChain(device, &desc, &swapchain);\n'
+    '            uint32_t guest = SUCCEEDED(hr) ? wrap_native(swapchain, AC_DXGI_SWAPCHAIN) : 0;\n'
+    '            if (count <= 3 || count % 100 == 0) {\n'
+    '                TM_INFO("DXGI CreateSwapChain #%u caller=%08X size=%ux%u format=%u buffers=%u hr=%08X guest=%08X",\n'
+    '                        count, cpu ? cpu->c_guest_pc : 0, desc.BufferDesc.Width,\n'
+    '                        desc.BufferDesc.Height, desc.BufferDesc.Format, desc.BufferCount,\n'
+    '                        static_cast<uint32_t>(hr), guest);\n'
+    '            }\n',
+    "DXGI CreateSwapChain #",
+)
+replace_once(
+    bridge,
+    '            return static_cast<IDXGISwapChain *>(object.native)->Present(args[1], args[2]);\n',
+    '            HRESULT hr = static_cast<IDXGISwapChain *>(object.native)->Present(args[1], args[2]);\n'
+    '            if (hr == S_OK) {\n'
+    '                tm_gfx_note_present();\n'
+    '                static std::atomic<bool> logged_first_present{false};\n'
+    '                if (!logged_first_present.exchange(true, std::memory_order_relaxed)) {\n'
+    '                    TM_INFO("D3D11 first successful Present: swapchain=%08X sync=%u flags=%08X",\n'
+    '                            object.guest, args[1], args[2]);\n'
+    '                }\n'
+    '            }\n'
+    '            return hr;\n',
+    "D3D11 first successful Present:",
+)
+replace_once(
+    bridge,
+    '            if (hr == S_OK) {\n'
+    '                tm_gfx_note_present();\n',
+    '            if (hr == S_OK) {\n'
+    '                tm_gfx_note_present();\n'
+    '                uint32_t phase = g_frame_trace_phase.load(std::memory_order_relaxed);\n'
+    '                if (phase == 0) {\n'
+    '                    g_frame_trace_calls.store(0, std::memory_order_relaxed);\n'
+    '                    uint32_t expected = 0;\n'
+    '                    if (g_frame_trace_phase.compare_exchange_strong(expected, 2, std::memory_order_relaxed))\n'
+    '                        TM_INFO("D3D11 frame trace started after successful Present; capturing context calls until the next successful Present");\n'
+    '                } else if (phase == 2) {\n'
+    '                    uint32_t expected = 2;\n'
+    '                    if (g_frame_trace_phase.compare_exchange_strong(expected, 3, std::memory_order_relaxed)) {\n'
+    '                        uint32_t calls = g_frame_trace_calls.load(std::memory_order_relaxed);\n'
+    '                        TM_INFO("D3D11 frame trace ended before successful Present; captured=%u limit=4096",\n'
+    '                                calls < 4096 ? calls : 4096);\n'
+    '                    }\n'
+    '                }\n',
+    "D3D11 frame trace started after successful Present",
+)
+replace_once(
+    presenter,
+    '#include "vulkan_presenter.h"\n',
+    '#include "vulkan_presenter.h"\n\n#include <atomic>\n',
+    "#include <atomic>",
+)
+replace_once(
+    presenter,
+    '    Logger::info(str::format(\n'
+    '      "Presenter: Actual swap chain properties:"\n'
+    '      "\\n  Format:       ", m_info.format.format,\n'
+    '      "\\n  Present mode: ", m_info.presentMode,\n'
+    '      "\\n  Buffer size:  ", m_info.imageExtent.width, "x", m_info.imageExtent.height,\n'
+    '      "\\n  Image count:  ", m_info.imageCount,\n'
+    '      "\\n  Exclusive FS: ", desc.fullScreenExclusive));\n',
+    '    static std::atomic<uint32_t> swapchain_log_count{0};\n'
+    '    uint32_t count = swapchain_log_count.fetch_add(1, std::memory_order_relaxed) + 1;\n'
+    '    if (count <= 3 || count % 100 == 0) {\n'
+    '      Logger::info(str::format(\n'
+    '        "Presenter: Actual swap chain properties #", count,\n'
+    '        "\\n  Format:       ", m_info.format.format,\n'
+    '        "\\n  Present mode: ", m_info.presentMode,\n'
+    '        "\\n  Buffer size:  ", m_info.imageExtent.width, "x", m_info.imageExtent.height,\n'
+    '        "\\n  Image count:  ", m_info.imageCount,\n'
+    '        "\\n  Exclusive FS: ", desc.fullScreenExclusive));\n'
+    '    }\n',
+    "swapchain_log_count",
+)
+replace_once(
+    dxgi_factory,
+    '#include "dxgi_factory.h"\n',
+    '#include "dxgi_factory.h"\n\n#include <atomic>\n',
+    "#include <atomic>",
+)
+replace_once(
+    dxgi_factory,
+    '  HRESULT STDMETHODCALLTYPE DxgiFactory::MakeWindowAssociation(HWND WindowHandle, UINT Flags) {\n'
+    '    Logger::warn("DXGI: MakeWindowAssociation: Ignoring flags");\n'
+    '    m_associatedWindow = WindowHandle;\n'
+    '    return S_OK;\n'
+    '  }\n',
+    '  HRESULT STDMETHODCALLTYPE DxgiFactory::MakeWindowAssociation(HWND WindowHandle, UINT Flags) {\n'
+    '    static std::atomic<uint32_t> log_count{0};\n'
+    '    uint32_t count = log_count.fetch_add(1, std::memory_order_relaxed) + 1;\n'
+    '    if (count <= 3 || count % 100 == 0)\n'
+    '      Logger::warn(str::format("DXGI: MakeWindowAssociation #", count, " (flags ignored)"));\n'
+    '    m_associatedWindow = WindowHandle;\n'
+    '    return S_OK;\n'
+    '  }\n',
+    "DXGI: MakeWindowAssociation #",
+)
+replace_once(
+    swapchain,
+    '#include "d3d11_swapchain.h"\n',
+    '#include "d3d11_swapchain.h"\n\n#include <atomic>\n',
+    "#include <atomic>",
+)
+replace_once(
+    swapchain_header,
+    '    void RecreateSwapChain(\n'
+    '            BOOL                      Vsync);\n',
+    '    void RecreateSwapChain(\n'
+    '            BOOL                      Vsync,\n'
+    '            const char*               Reason);\n',
+    "const char*               Reason",
+)
+replace_once(
+    swapchain,
+    '      RecreateSwapChain(m_vsync);\n'
+    '      m_dirty = false;\n',
+    '      RecreateSwapChain(m_vsync, "present-no-swapchain");\n'
+    '      m_dirty = false;\n',
+    '"present-no-swapchain"',
+)
+replace_once(
+    swapchain,
+    '    if (std::exchange(m_dirty, false))\n'
+    '      RecreateSwapChain(m_vsync);\n',
+    '    if (std::exchange(m_dirty, false))\n'
+    '      RecreateSwapChain(m_vsync, "present-dirty");\n',
+    '"present-dirty"',
+)
+replace_once(
+    swapchain,
+    '        RecreateSwapChain(m_vsync);\n'
+    '\n'
+    '        if (!m_presenter->hasSwapChain())\n',
+    '        RecreateSwapChain(m_vsync, "acquire-error");\n'
+    '\n'
+    '        if (!m_presenter->hasSwapChain())\n',
+    '"acquire-error"',
+)
+replace_once(
+    swapchain,
+    '    if (status != VK_SUCCESS)\n'
+    '      RecreateSwapChain(m_vsync);\n',
+    '    if (status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR)\n'
+    '      RecreateSwapChain(m_vsync, "submission-error");\n',
+    '"submission-error"',
+)
+replace_once(
+    swapchain,
+    '  void D3D11SwapChain::RecreateSwapChain(BOOL Vsync) {\n',
+    '  void D3D11SwapChain::RecreateSwapChain(BOOL Vsync, const char* Reason) {\n'
+    '    static std::atomic<uint32_t> recreate_count{0};\n'
+    '    uint32_t count = recreate_count.fetch_add(1, std::memory_order_relaxed) + 1;\n'
+    '    if (count <= 3 || count % 100 == 0) {\n'
+    '      Logger::warn(str::format("D3D11 swap-chain recreate #", count,\n'
+    '        " reason=", Reason, " vsync=", Vsync,\n'
+    '        " size=", m_desc.Width, "x", m_desc.Height,\n'
+    '        " frame=", m_frameId, " submit_status=", m_presentStatus.result));\n'
+    '    }\n',
+    "D3D11 swap-chain recreate #",
+)
+replace_once(
+    swapchain,
+    '      m_blitter->presentImage(m_context.ptr(),\n'
+    '        m_imageViews.at(imageIndex), VkRect2D(),\n'
+    '        m_swapImageView, VkRect2D());\n',
+    '      auto dstView = m_imageViews.at(imageIndex);\n'
+    '      auto srcView = m_swapImageView;\n'
+    '      if (m_frameId <= 5 || m_frameId % 300 == 0) {\n'
+    '        const auto& srcInfo = srcView->imageInfo();\n'
+    '        const auto& dstInfo = dstView->imageInfo();\n'
+    '        Logger::info(str::format("D3D11 present blit #", m_frameId,\n'
+    '          " image=", imageIndex,\n'
+    '          " source=backbuffer ", srcInfo.extent.width, "x", srcInfo.extent.height,\n'
+    '          " format=", srcInfo.format, " samples=", srcInfo.sampleCount,\n'
+    '          " destination=presenter ", dstInfo.extent.width, "x", dstInfo.extent.height,\n'
+    '          " format=", dstInfo.format));\n'
+    '      }\n'
+    '      m_blitter->presentImage(m_context.ptr(),\n'
+    '        dstView, VkRect2D(),\n'
+    '        srcView, VkRect2D());\n',
+    "D3D11 present blit #",
+)
+replace_once(
+    bridge,
+    '            uint32_t guest = wrap_native(buffer, kind);\n'
+    '            wr32(args[3], guest);\n'
+    '            return guest ? hr : E_OUTOFMEMORY;\n',
+    '            uint32_t guest = wrap_native(buffer, kind);\n'
+    '            wr32(args[3], guest);\n'
+    '            HRESULT result = guest ? hr : E_OUTOFMEMORY;\n'
+    '            static std::atomic<uint32_t> get_buffer_count{0};\n'
+    '            uint32_t count = get_buffer_count.fetch_add(1, std::memory_order_relaxed) + 1;\n'
+    '            if (count <= 8)\n'
+    '                TM_INFO("D3D11 GetBuffer #%u: swapchain=%08X index=%u resource=%08X hr=%08X",\n'
+    '                        count, object.guest, args[1], guest, static_cast<uint32_t>(result));\n'
+    '            return result;\n',
+    "D3D11 GetBuffer #",
+)
+replace_once(
+    bridge,
+    '                hr = device->CreateRenderTargetView(resource, desc_ptr,\n'
+    '                    output ? &created : nullptr);\n'
+    '                resource->Release();\n'
+    '                return wrap_created_object(hr, created, output, AC_D3D11_VIEW);\n',
+    '                hr = device->CreateRenderTargetView(resource, desc_ptr,\n'
+    '                    output ? &created : nullptr);\n'
+    '                resource->Release();\n'
+    '                HRESULT result = wrap_created_object(hr, created, output, AC_D3D11_VIEW);\n'
+    '                static std::atomic<uint32_t> rtv_create_count{0};\n'
+    '                uint32_t count = rtv_create_count.fetch_add(1, std::memory_order_relaxed) + 1;\n'
+    '                if (count <= 12 || FAILED(result))\n'
+    '                    TM_INFO("D3D11 CreateRTV #%u: resource=%08X view=%08X hr=%08X",\n'
+    '                            count, args[1], output ? rd32(output) : 0,\n'
+    '                            static_cast<uint32_t>(result));\n'
+    '                return result;\n',
+    "D3D11 CreateRTV #",
+)
+replace_once(
+    bridge,
+    '                hr = device->CreateVertexShader(G2H(bytecode), bytecode_size,\n'
+    '                    linkage, output ? &created : nullptr);\n'
+    '                if (linkage) linkage->Release();\n'
+    '                return wrap_created_object(hr, created, output, AC_D3D11_SHADER);\n',
+    '                hr = device->CreateVertexShader(G2H(bytecode), bytecode_size,\n'
+    '                    linkage, output ? &created : nullptr);\n'
+    '                if (linkage) linkage->Release();\n'
+    '                static std::atomic<uint32_t> vertex_shader_count{0};\n'
+    '                uint32_t trace_count = vertex_shader_count.fetch_add(1, std::memory_order_relaxed) + 1;\n'
+    '                if (trace_count <= 8 || FAILED(hr))\n'
+    '                    TM_INFO("D3D11 CreateVertexShader #%u: bytes=%u hr=%08X",\n'
+    '                            trace_count, bytecode_size, static_cast<uint32_t>(hr));\n'
+    '                return wrap_created_object(hr, created, output, AC_D3D11_SHADER);\n',
+    "D3D11 CreateVertexShader #",
+)
+replace_once(
+    bridge,
+    '                hr = device->CreatePixelShader(G2H(bytecode), bytecode_size,\n'
+    '                    linkage, output ? &created : nullptr);\n'
+    '                if (linkage) linkage->Release();\n'
+    '                return wrap_created_object(hr, created, output, AC_D3D11_SHADER);\n',
+    '                hr = device->CreatePixelShader(G2H(bytecode), bytecode_size,\n'
+    '                    linkage, output ? &created : nullptr);\n'
+    '                if (linkage) linkage->Release();\n'
+    '                static std::atomic<uint32_t> pixel_shader_count{0};\n'
+    '                uint32_t trace_count = pixel_shader_count.fetch_add(1, std::memory_order_relaxed) + 1;\n'
+    '                if (trace_count <= 8 || FAILED(hr))\n'
+    '                    TM_INFO("D3D11 CreatePixelShader #%u: bytes=%u hr=%08X",\n'
+    '                            trace_count, bytecode_size, static_cast<uint32_t>(hr));\n'
+    '                return wrap_created_object(hr, created, output, AC_D3D11_SHADER);\n',
+    "D3D11 CreatePixelShader #",
+)
+replace_once(
+    bridge,
+    '            static bool logged_first_draw_indexed = false;\n'
+    '            if (!logged_first_draw_indexed) {\n'
+    '                TM_INFO("D3D11 first DrawIndexed: context=%08X indices=%u start=%u",\n'
+    '                        object.guest, args[1], args[2]);\n'
+    '                logged_first_draw_indexed = true;\n'
+    '            }\n',
+    '            static std::atomic<uint32_t> draw_indexed_count{0};\n'
+    '            uint32_t trace_count = draw_indexed_count.fetch_add(1, std::memory_order_relaxed) + 1;\n'
+    '            if (trace_count <= 12 || trace_count % 300 == 0)\n'
+    '                TM_INFO("D3D11 DrawIndexed #%u: context=%08X indices=%u start=%u base=%d",\n'
+    '                        trace_count, object.guest, args[1], args[2],\n'
+    '                        static_cast<int32_t>(args[3]));\n',
+    "D3D11 DrawIndexed #",
+)
+replace_once(
+    bridge,
+    '            static bool logged_first_draw = false;\n'
+    '            if (!logged_first_draw) {\n'
+    '                TM_INFO("D3D11 first Draw: context=%08X vertices=%u start=%u",\n'
+    '                        object.guest, args[1], args[2]);\n'
+    '                logged_first_draw = true;\n'
+    '            }\n',
+    '            static std::atomic<uint32_t> draw_count{0};\n'
+    '            uint32_t trace_count = draw_count.fetch_add(1, std::memory_order_relaxed) + 1;\n'
+    '            if (trace_count <= 12 || trace_count % 300 == 0)\n'
+    '                TM_INFO("D3D11 Draw #%u: context=%08X vertices=%u start=%u",\n'
+    '                        trace_count, object.guest, args[1], args[2]);\n',
+    "D3D11 Draw #",
+)
+replace_once(
+    bridge,
+    '            static bool logged_first_targets = false;\n'
+    '            if (!logged_first_targets) {\n'
+    '                TM_INFO("D3D11 first OMSetRenderTargets: context=%08X count=%u dsv=%08X",\n'
+    '                        object.guest, count, args[3]);\n'
+    '                logged_first_targets = true;\n'
+    '            }\n',
+    '            static std::atomic<uint32_t> target_bind_count{0};\n'
+    '            uint32_t bind_count = target_bind_count.fetch_add(1, std::memory_order_relaxed) + 1;\n'
+    '            if (bind_count <= 16 || bind_count % 300 == 0) {\n'
+    '                uint32_t target0 = count > 0 && args[2] ? rd32(args[2]) : 0;\n'
+    '                uint32_t target1 = count > 1 && args[2] ? rd32(args[2] + 4) : 0;\n'
+    '                uint32_t target2 = count > 2 && args[2] ? rd32(args[2] + 8) : 0;\n'
+    '                uint32_t target3 = count > 3 && args[2] ? rd32(args[2] + 12) : 0;\n'
+    '                TM_INFO("D3D11 OMSetRenderTargets #%u: context=%08X count=%u rtv=%08X,%08X,%08X,%08X dsv=%08X",\n'
+    '                        bind_count, object.guest, count, target0, target1, target2, target3, args[3]);\n'
+    '            }\n',
+    "D3D11 OMSetRenderTargets #",
+)
+replace_once(
+    bridge,
+    '            static_cast<ID3D11DeviceContext *>(object.native)->CopySubresourceRegion(\n'
+    '                dst, args[2], args[3], args[4], args[5], src, args[7], box_ptr);\n',
+    '            static std::atomic<uint32_t> copy_region_count{0};\n'
+    '            uint32_t trace_count = copy_region_count.fetch_add(1, std::memory_order_relaxed) + 1;\n'
+    '            if (trace_count <= 12 || trace_count % 300 == 0)\n'
+    '                TM_INFO("D3D11 CopySubresourceRegion #%u: context=%08X dst=%08X dstSub=%u src=%08X srcSub=%u box=%08X bounds=%u,%u,%u-%u,%u,%u",\n'
+    '                        trace_count, object.guest, args[1], args[2], args[6], args[7], args[8],\n'
+    '                        box_ptr ? box.left : 0, box_ptr ? box.top : 0,\n'
+    '                        box_ptr ? box.front : 0, box_ptr ? box.right : 0,\n'
+    '                        box_ptr ? box.bottom : 0, box_ptr ? box.back : 0);\n'
+    '            static_cast<ID3D11DeviceContext *>(object.native)->CopySubresourceRegion(\n'
+    '                dst, args[2], args[3], args[4], args[5], src, args[7], box_ptr);\n',
+    "D3D11 CopySubresourceRegion #",
+)
+replace_once(
+    bridge,
+    '            static bool logged_first_copy_resource = false;\n'
+    '            if (!logged_first_copy_resource) {\n'
+    '                TM_INFO("D3D11 first CopyResource: context=%08X dst=%08X src=%08X",\n'
+    '                        object.guest, args[1], args[2]);\n'
+    '                logged_first_copy_resource = true;\n'
+    '            }\n',
+    '            static std::atomic<uint32_t> copy_resource_count{0};\n'
+    '            uint32_t trace_count = copy_resource_count.fetch_add(1, std::memory_order_relaxed) + 1;\n'
+    '            if (trace_count <= 12 || trace_count % 300 == 0)\n'
+    '                TM_INFO("D3D11 CopyResource #%u: context=%08X dst=%08X src=%08X",\n'
+    '                        trace_count, object.guest, args[1], args[2]);\n',
+    "D3D11 CopyResource #",
+)
+replace_once(
+    bridge,
+    '            std::memcpy(color, G2H(args[2]), sizeof(color));\n'
+    '            static_cast<ID3D11DeviceContext *>(object.native)->ClearRenderTargetView(\n',
+    '            std::memcpy(color, G2H(args[2]), sizeof(color));\n'
+    '            static std::atomic<uint32_t> clear_rtv_count{0};\n'
+    '            uint32_t trace_count = clear_rtv_count.fetch_add(1, std::memory_order_relaxed) + 1;\n'
+    '            if (trace_count <= 12 || trace_count % 300 == 0)\n'
+    '                TM_INFO("D3D11 ClearRTV #%u: context=%08X view=%08X rgba=%.3f,%.3f,%.3f,%.3f",\n'
+    '                        trace_count, object.guest, args[1], color[0], color[1], color[2], color[3]);\n'
+    '            static_cast<ID3D11DeviceContext *>(object.native)->ClearRenderTargetView(\n',
+    "D3D11 ClearRTV #",
+)
+replace_once(
+    bridge,
+    '        if (method == 50) {\n',
+    '        if (method == 48) {\n'
+    '            *argument_count = 7;\n'
+    '            if (!args[1] || !args[4] || !guest_range_valid(args[4], 1))\n'
+    '                return E_POINTER;\n'
+    '            ID3D11Resource *dst = nullptr;\n'
+    '            HRESULT hr = unwrap_interface(args[1], &dst);\n'
+    '            if (FAILED(hr)) return hr;\n'
+    '            D3D11_BOX box{};\n'
+    '            const D3D11_BOX *box_ptr = nullptr;\n'
+    '            if (args[3]) {\n'
+    '                if (!guest_range_valid(args[3], sizeof(box))) {\n'
+    '                    dst->Release();\n'
+    '                    return E_POINTER;\n'
+    '                }\n'
+    '                std::memcpy(&box, G2H(args[3]), sizeof(box));\n'
+    '                box_ptr = &box;\n'
+    '            }\n'
+    '            static std::atomic<uint32_t> update_count{0};\n'
+    '            uint32_t count = update_count.fetch_add(1, std::memory_order_relaxed) + 1;\n'
+    '            if (count <= 16 || count % 300 == 0)\n'
+    '                TM_INFO("D3D11 UpdateSubresource #%u: context=%08X dst=%08X sub=%u box=%08X rowPitch=%u depthPitch=%u",\n'
+    '                        count, object.guest, args[1], args[2], args[3], args[5], args[6]);\n'
+    '            static_cast<ID3D11DeviceContext *>(object.native)->UpdateSubresource(\n'
+    '                dst, args[2], box_ptr, G2H(args[4]), args[5], args[6]);\n'
+    '            dst->Release();\n'
+    '            return 0;\n'
+    '        }\n'
+    '        if (method == 50) {\n',
+    "D3D11 UpdateSubresource #",
+)
+replace_once(
+    bridge,
+    '            wr32(args[5], guest_data);\n'
+    '            wr32(args[5] + 4, native_mapped.RowPitch);\n'
+    '            wr32(args[5] + 8, native_mapped.DepthPitch);\n'
+    '            return S_OK;\n',
+    '            wr32(args[5], guest_data);\n'
+    '            wr32(args[5] + 4, native_mapped.RowPitch);\n'
+    '            wr32(args[5] + 8, native_mapped.DepthPitch);\n'
+    '            static std::atomic<uint32_t> map_count{0};\n'
+    '            uint32_t count = map_count.fetch_add(1, std::memory_order_relaxed) + 1;\n'
+    '            if (count <= 16 || count % 300 == 0)\n'
+    '                TM_INFO("D3D11 Map #%u: context=%08X resource=%08X sub=%u type=%u guest=%08X bytes=%u rowPitch=%u depthPitch=%u",\n'
+    '                        count, object.guest, args[1], args[2], args[3],\n'
+    '                        guest_data, size, native_mapped.RowPitch, native_mapped.DepthPitch);\n'
+    '            return S_OK;\n',
+    "D3D11 Map #",
+)
+replace_once(
+    bridge,
+    '            GuestMapping mapping = *mapping_it;\n'
+    '            if (mapping.map_type != D3D11_MAP_READ)\n'
+    '                std::memcpy(mapping.native_data, G2H(mapping.guest_data), mapping.size);\n'
+    '            mapping.context->Unmap(mapping.resource, mapping.subresource);\n',
+    '            GuestMapping mapping = *mapping_it;\n'
+    '            bool copyback = mapping.map_type != D3D11_MAP_READ;\n'
+    '            if (copyback)\n'
+    '                std::memcpy(mapping.native_data, G2H(mapping.guest_data), mapping.size);\n'
+    '            static std::atomic<uint32_t> unmap_count{0};\n'
+    '            uint32_t count = unmap_count.fetch_add(1, std::memory_order_relaxed) + 1;\n'
+    '            if (count <= 16 || count % 300 == 0)\n'
+    '                TM_INFO("D3D11 Unmap #%u: context=%08X resource=%08X sub=%u type=%u bytes=%u copyback=%u",\n'
+    '                        count, object.guest, args[1], args[2],\n'
+    '                        static_cast<unsigned>(mapping.map_type), mapping.size, copyback);\n'
+    '            mapping.context->Unmap(mapping.resource, mapping.subresource);\n',
+    "D3D11 Unmap #",
+)
+replace_once(
+    activity,
+    "import android.os.Bundle;\n",
+    "import android.os.Bundle;\n"
+    "import android.os.Debug;\n",
+    "import android.os.Debug;",
+)
+replace_once(
+    activity,
+    "    private TextView status, log;\n",
+    "    private TextView status, log;\n"
+    "    private TextView performanceOverlay;\n"
+    "    private long performanceSampleAt, performanceCpuTimeMs;\n"
+    "    private int performancePresentCount;\n",
+    "private TextView performanceOverlay;",
+)
+replace_once(
+    activity,
+    "        // AC_VSYNC defaults per Vulkan driver in vk_driver.cpp: MAILBOX (0) on Mesa Turnip\n"
+    "        // (avoids FIFO half-rate quantization), FIFO (1) on stock Qualcomm Adreno 830 driver.\n",
+    "        // Turnip uses MAILBOX; system and custom drivers use FIFO by default.\n",
+    "Turnip uses MAILBOX; system and custom drivers use FIFO by default.",
+)
+replace_once(
+    activity,
+    "        frame.addView(launcher.root, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));\n"
+    "        launcher.root.setVisibility(started ? View.GONE : View.VISIBLE);\n"
+    "        setContentView(frame);\n",
+    "        frame.addView(launcher.root, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));\n"
+    "        launcher.root.setVisibility(started ? View.GONE : View.VISIBLE);\n"
+    "        performanceOverlay = new TextView(this);\n"
+    "        performanceOverlay.setTextColor(Color.WHITE);\n"
+    "        performanceOverlay.setTextSize(12);\n"
+    "        performanceOverlay.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);\n"
+    "        performanceOverlay.setGravity(Gravity.END);\n"
+    "        int perfPad = (int) (6 * getResources().getDisplayMetrics().density);\n"
+    "        performanceOverlay.setPadding(perfPad, perfPad, perfPad, perfPad);\n"
+    "        performanceOverlay.setBackgroundColor(Color.argb(176, 0, 0, 0));\n"
+    "        performanceOverlay.setElevation(16 * getResources().getDisplayMetrics().density);\n"
+    "        performanceOverlay.setText(\"FPS -- | RAM --\\nCPU -- | GPU n/a\");\n"
+    "        performanceOverlay.setVisibility(started ? View.VISIBLE : View.GONE);\n"
+    "        FrameLayout.LayoutParams perfParams = new FrameLayout.LayoutParams(\n"
+    "                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,\n"
+    "                Gravity.TOP | Gravity.END);\n"
+    "        frame.addView(performanceOverlay, perfParams);\n"
+    "        setContentView(frame);\n",
+    "performanceOverlay.setText(\"FPS -- | RAM --",
+)
+replace_once(
+    activity,
+    "    void poll() {\n",
+    "    private static Integer readGpuUsagePercent() {\n"
+    "        String[] paths = {\n"
+    "            \"/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage\",\n"
+    "            \"/sys/class/misc/mali0/device/utilization\"\n"
+    "        };\n"
+    "        for (String path : paths) {\n"
+    "            try (BufferedReader reader = new BufferedReader(new java.io.FileReader(path))) {\n"
+    "                String line = reader.readLine();\n"
+    "                if (line == null) continue;\n"
+    "                int end = line.indexOf('%');\n"
+    "                if (end < 0) {\n"
+    "                    String value = line.trim();\n"
+    "                    if (value.matches(\"\\\\d{1,3}\")) {\n"
+    "                        int usage = Integer.parseInt(value);\n"
+    "                        if (usage <= 100) return usage;\n"
+    "                    }\n"
+    "                    continue;\n"
+    "                }\n"
+    "                int start = end;\n"
+    "                while (start > 0 && Character.isDigit(line.charAt(start - 1))) start--;\n"
+    "                if (start < end) {\n"
+    "                    int usage = Integer.parseInt(line.substring(start, end));\n"
+    "                    if (usage <= 100) return usage;\n"
+    "                }\n"
+    "            } catch (IOException | SecurityException ignored) {\n"
+    "            }\n"
+    "        }\n"
+    "        return null;\n"
+    "    }\n"
+    "\n"
+    "    private void updatePerformanceOverlay() {\n"
+    "        if (performanceOverlay == null || !started) return;\n"
+    "        long now = SystemClock.elapsedRealtime();\n"
+    "        long cpuTime = android.os.Process.getElapsedCpuTime();\n"
+    "        int presents = nativePresentCount();\n"
+    "        if (performanceSampleAt == 0) {\n"
+    "            performanceSampleAt = now;\n"
+    "            performanceCpuTimeMs = cpuTime;\n"
+    "            performancePresentCount = presents;\n"
+    "            return;\n"
+    "        }\n"
+    "        long elapsed = now - performanceSampleAt;\n"
+    "        if (elapsed < 1000) return;\n"
+    "        long frameDelta = Integer.toUnsignedLong(presents - performancePresentCount);\n"
+    "        long cpuDelta = Math.max(0, cpuTime - performanceCpuTimeMs);\n"
+    "        int cores = Math.max(1, Runtime.getRuntime().availableProcessors());\n"
+    "        float fps = frameDelta * 1000f / elapsed;\n"
+    "        float cpuPercent = Math.min(100f, cpuDelta * 100f / (elapsed * cores));\n"
+    "        float ramMb = Debug.getPss() / 1024f;\n"
+    "        Integer gpuPercent = readGpuUsagePercent();\n"
+    "        String gpu = gpuPercent == null ? \"n/a\" : gpuPercent + \"%\";\n"
+    "        performanceOverlay.setText(String.format(java.util.Locale.US,\n"
+    "                \"FPS %.1f | RAM %.0f MB\\nCPU %.1f%% | GPU %s\",\n"
+    "                fps, ramMb, cpuPercent, gpu));\n"
+    "        performanceSampleAt = now;\n"
+    "        performanceCpuTimeMs = cpuTime;\n"
+    "        performancePresentCount = presents;\n"
+    "    }\n"
+    "\n"
+    "    void poll() {\n",
+    "private void updatePerformanceOverlay()",
+)
+replace_once(
+    activity,
+    "            if (started) {\n"
+    "                String s = nativeStatus();\n",
+    "            if (started) {\n"
+    "                performanceOverlay.setVisibility(View.VISIBLE);\n"
+    "                updatePerformanceOverlay();\n"
+    "                if (nativePresentCount() > 0 && overlayPinned) {\n"
+    "                    overlayPinned = false;\n"
+    "                    Log.i(TAG, \"Hiding startup diagnostics overlay after first presented frame\");\n"
+    "                }\n"
+    "                String s = nativeStatus();\n",
+    "updatePerformanceOverlay();",
+)
 replace_once(
     activity,
     "    static final int REQ_TREE = 11, REQ_ZIP = 12, REQ_MOD_FILE = 13, REQ_MOD_FOLDER = 14;\n",
@@ -2137,6 +4238,21 @@ if not vkd3d_source_path.exists():
 elif "shim_D3DCompile" not in vkd3d_source_path.read_text():
     raise SystemExit(f"unexpected existing source in {vkd3d_source_path}")
 
+replace_once(
+    "runtime/src/ac_d3dcompiler.c",
+    "    result = vkd3d_shader_compile(&compile_info, &bytecode, &messages);\n"
+    "    hr = vkd3d_hresult(result);\n",
+    "    result = vkd3d_shader_compile(&compile_info, &bytecode, &messages);\n"
+    "    hr = vkd3d_hresult(result);\n"
+    "    static uint32_t compile_count;\n"
+    "    uint32_t trace_count = __atomic_add_fetch(&compile_count, 1, __ATOMIC_RELAXED);\n"
+    "    if (trace_count <= 32 || trace_count % 128 == 0 || result != VKD3D_OK)\n"
+    "        TM_INFO(\"D3DCompile #%u: file=%s entry=%s profile=%s source=%u result=%d hr=%08x bytecode=%zu messages=%zu\",\n"
+    "                trace_count, filename ? filename : \"\", entry, profile,\n"
+    "                source_size, result, hr, bytecode.size, messages ? strlen(messages) : 0);\n",
+    "D3DCompile #%u: file=",
+)
+
 shims = "runtime/src/shims_all.c"
 replace_once(
     shims,
@@ -2274,6 +4390,26 @@ if not build_vkd3d_path.exists():
     build_vkd3d_path.chmod(0o755)
 elif "c8ba85f60482c873c056cf6dbb0eaf791bc8ab7d16d62a47f37b9841b6a90abd" not in build_vkd3d_path.read_text():
     raise SystemExit(f"unexpected existing script in {build_vkd3d_path}")
+
+vkd3d_patch_helper = Path(__file__).with_name("patch_vkd3d_hlsl_sm4.py")
+target_vkd3d_patch_helper = root / "tools/patch_vkd3d_hlsl_sm4.py"
+helper_content = vkd3d_patch_helper.read_text(encoding="utf-8")
+if target_vkd3d_patch_helper.exists():
+    if target_vkd3d_patch_helper.read_text(encoding="utf-8") != helper_content:
+        raise SystemExit(f"unexpected existing helper in {target_vkd3d_patch_helper}")
+else:
+    target_vkd3d_patch_helper.write_text(helper_content, encoding="utf-8")
+
+replace_once(
+    "tools/build_vkd3d_shader_android.sh",
+    'mkdir -p "$BUILD"\n'
+    'cd "$BUILD"\n',
+    'python3 "$ROOT/tools/patch_vkd3d_hlsl_sm4.py" "$SOURCE"\n'
+    'mkdir -p "$BUILD"\n'
+    'cd "$BUILD"\n',
+    "patch_vkd3d_hlsl_sm4.py",
+)
+
 replace_once(
     "tools/build_vkd3d_shader_android.sh",
     'export CFLAGS="-O2 -fPIC"\n',
@@ -2309,4 +4445,138 @@ replace_once(
     "    /* Map fixed image ranges before shim registration allocates guest heap pages. */\n"
     "    if (tm_load_image(exe_path) != 0) return 91;\n",
     "Map fixed image ranges before shim registration",
+)
+
+restore_once(
+    "android/app/build.gradle.kts",
+    '        buildConfigField("boolean", "PANVK_BUNDLED", file("src/main/jniLibs/arm64-v8a/libvulkan_panfrost.so").isFile.toString())\n',
+    "",
+)
+restore_once(
+    "android/app/build.gradle.kts",
+    '            keepDebugSymbols += "**/libvulkan_panfrost.so"\n',
+    "",
+)
+restore_once(
+    "android/app/src/main/java/ch/plum/ac2recomp/Launcher.java",
+    '            "auto|turnip|system" + (BuildConfig.PANVK_BUNDLED ? "|panvk" : ""),\n',
+    '            "auto|turnip|system",\n',
+)
+
+driver_values = {
+    "values": ("Auto (Turnip)|Turnip|System|PanVK (Mali)", "Auto (Turnip)|Turnip|System"),
+    "values-de": ("Auto (Turnip)|Turnip|System|PanVK (Mali)", "Auto (Turnip)|Turnip|System"),
+    "values-fr": ("Auto (Turnip)|Turnip|Système|PanVK (Mali)", "Auto (Turnip)|Turnip|Système"),
+    "values-it": ("Auto (Turnip)|Turnip|Sistema|PanVK (Mali)", "Auto (Turnip)|Turnip|Sistema"),
+    "values-es": ("Auto (Turnip)|Turnip|Sistema|PanVK (Mali)", "Auto (Turnip)|Turnip|Sistema"),
+}
+for directory, (panvk_values, system_values) in driver_values.items():
+    restore_once(
+        f"android/app/src/main/res/{directory}/strings.xml",
+        f'    <string name="set_driver_vals">"{panvk_values}"</string>',
+        f'    <string name="set_driver_vals">"{system_values}"</string>',
+    )
+
+restore_once(
+    "android/app/src/main/java/ch/plum/ac2recomp/MainActivity.java",
+    '        String selectedDriver = Launcher.get(prefs, "driver");\n'
+    '        boolean usePanvk = "panvk".equals(selectedDriver) && BuildConfig.PANVK_BUNDLED\n'
+    '                && !envs.contains(";AC_VK_DRIVER=");\n'
+    '        if (!envs.contains(";AC_VK_DRIVER=")) {\n'
+    '            nativeSetEnv("AC_VK_DRIVER", usePanvk ? "custom"\n'
+    '                    : ("panvk".equals(selectedDriver) ? "system" : selectedDriver));\n'
+    '        }\n'
+    '        if (!envs.contains(";AC_VK_DRIVER_DIR=")) {\n'
+    '            nativeSetEnv("AC_VK_DRIVER_DIR", usePanvk ? getApplicationInfo().nativeLibraryDir : "");\n'
+    '        }\n'
+    '        if (!envs.contains(";AC_VK_DRIVER_LIB=")) {\n'
+    '            nativeSetEnv("AC_VK_DRIVER_LIB", usePanvk ? "libvulkan_panfrost.so" : "");\n'
+    '        }\n'
+    '        if (!envs.contains(";AC_VK_DRIVER_NAME=")) {\n'
+    '            nativeSetEnv("AC_VK_DRIVER_NAME", usePanvk ? "PanVK FristOneRR v3.7.0" : "");\n'
+    '        }\n',
+    '        if (!envs.contains(";AC_VK_DRIVER=")) nativeSetEnv("AC_VK_DRIVER", Launcher.get(prefs, "driver"));\n',
+)
+
+driver = "android/native/vk_driver.cpp"
+restore_once(
+    driver,
+    "    std::string drvDir, drvLib, detectedGpu, customName;\n"
+    "    bool isCustom = false;\n"
+    '    const char* extDir = std::getenv("AC_VK_DRIVER_DIR");\n'
+    '    const char* extLib = std::getenv("AC_VK_DRIVER_LIB");\n'
+    '    const char* extName = std::getenv("AC_VK_DRIVER_NAME");\n'
+    "    if (extDir && *extDir && extLib && *extLib) {\n"
+    "        isCustom = true;\n"
+    "        drvDir = extDir;\n"
+    "        drvLib = extLib;\n"
+    '        customName = (extName && *extName) ? extName : drvLib;\n'
+    "        detectedGpu = customName;\n",
+    "    std::string drvDir, drvLib, detectedGpu;\n"
+    '    const char* extDir = std::getenv("AC_VK_DRIVER_DIR");\n'
+    '    const char* extLib = std::getenv("AC_VK_DRIVER_LIB");\n'
+    "    if (extDir && *extDir && extLib && *extLib) {\n"
+    "        drvDir = extDir;\n"
+    "        drvLib = extLib;\n",
+)
+restore_once(
+    driver,
+    "    if (!h && isCustom) {\n"
+    "        std::string customPath = drvDir + drvLib;\n"
+    "        h = dlopen(customPath.c_str(), RTLD_NOW | RTLD_LOCAL);\n"
+    "    }\n",
+    "",
+)
+restore_once(
+    driver,
+    '        if (!fn) fn = dlsym(h, "vk_icdGetInstanceProcAddr");\n',
+    "",
+)
+restore_once(
+    driver,
+    """        if (fn && probeVulkanDriverHasAdapter(fn, &turnipName)) {
+            dxvkAndroidSetInstanceProcAddr(fn);
+            if (isCustom) {
+                setenv("AC_VSYNC", "1", 0);
+                setSummary("Vulkan driver: Custom ('%s', vk='%s')",
+                    customName.c_str(), turnipName.empty() ? drvLib.c_str() : turnipName.c_str());
+            } else {
+                // Turnip uses MAILBOX; the system and custom-driver paths retain FIFO.
+                setenv("AC_VSYNC", "0", 0);
+                setSummary("Vulkan driver: Mesa Turnip ('%s', detected='%s')",
+                    turnipName.empty() ? drvLib.c_str() : turnipName.c_str(), detectedGpu.c_str());
+            }
+        } else {
+            dlclose(h);
+            setenv("AC_VSYNC", "1", 0);
+            if (isCustom) {
+                setSummary("Vulkan driver: System fallback (custom '%s' has no Vulkan adapter)", customName.c_str());
+            } else {
+                setSummary("Vulkan driver: System fallback (Turnip 0 adapters for '%s')", detectedGpu.c_str());
+            }
+        }
+    } else {
+        setenv("AC_VSYNC", "1", 0);
+        if (isCustom) {
+            setSummary("Vulkan driver: System fallback (custom driver '%s' failed to load)", customName.c_str());
+        } else {
+            setSummary("Vulkan driver: System fallback (Turnip load failed for '%s')", detectedGpu.c_str());
+        }
+""",
+    """        if (fn && probeVulkanDriverHasAdapter(fn, &turnipName)) {
+            dxvkAndroidSetInstanceProcAddr(fn);
+            // Mesa Turnip presents cleanly via MAILBOX without the stock Qualcomm Adreno 830
+            // checkerboard bug, avoiding FIFO half-rate quantization (20/30 fps drops).
+            setenv("AC_VSYNC", "0", 0);
+            setSummary("Vulkan driver: Mesa Turnip ('%s', detected='%s')",
+                turnipName.empty() ? drvLib.c_str() : turnipName.c_str(), detectedGpu.c_str());
+        } else {
+            dlclose(h);
+            setenv("AC_VSYNC", "1", 0);
+            setSummary("Vulkan driver: System fallback (Turnip 0 adapters for '%s')", detectedGpu.c_str());
+        }
+    } else {
+        setenv("AC_VSYNC", "1", 0);
+        setSummary("Vulkan driver: System fallback (Turnip load failed for '%s')", detectedGpu.c_str());
+""",
 )
